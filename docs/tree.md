@@ -1,6 +1,6 @@
 # norway-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 07:47:19
+Generated on: 2026-12-02 07:51:30
 
 ```text
 norway-legislation-mcp-server/
@@ -24,6 +24,7 @@ norway-legislation-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -208,6 +209,7 @@ norway-legislation-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
