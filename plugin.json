@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "norway-legislation-mcp-server",
   "version": "0.1.1",
-  "description": "Read Norwegian laws and regulations, resolve citations, search provisions, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "description": "Search and read Norwegian laws and regulations from Lovdata, resolve legal citations, find regulations made under an Act, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -12,17 +12,23 @@
   "repository": "https://github.com/cyanheads/norway-legislation-mcp-server",
   "license": "Apache-2.0",
   "keywords": [
+    "norway",
+    "norwegian",
+    "legislation",
+    "law",
+    "regulations",
+    "legal-research",
+    "citations",
+    "lovdata",
     "mcp",
     "mcp-server",
     "model-context-protocol",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
     "ai-agents",
     "ai-tools",
-    "typescript",
-    "cyanheads",
-    "norway",
-    "legislation",
-    "regulations",
-    "citations",
-    "lovdata"
+    "cyanheads"
   ]
 }

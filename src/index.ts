@@ -15,6 +15,8 @@ import { attribution } from './shared/result.js';
 await createApp({
   name: 'norway-legislation-mcp-server',
   title: 'norway-legislation-mcp-server',
+  sessionMode: 'stateless',
+  skills: 'skills',
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   tools: [
     getProvision,

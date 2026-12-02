@@ -1,6 +1,6 @@
 <div align="center">
   <h1>@cyanheads/norway-legislation-mcp-server</h1>
-  <p><b>Read Norwegian laws and regulations, resolve citations, search provisions, and trace amendments via MCP. STDIO or Streamable HTTP.</b>
+  <p><b>Search and read Norwegian laws and regulations from Lovdata, resolve legal citations, find regulations made under an Act, and trace amendments via MCP. STDIO or Streamable HTTP.</b>
   <div>8 Tools</div>
   </p>
 </div>
@@ -23,42 +23,118 @@
 
 ## Overview
 
-Search Norwegian laws and regulations by title or body text, resolve citations to specific published records, read provisions, and follow the source evidence for regulations and amendments. The server builds a local SQLite mirror of Lovdata’s public bulk data. It needs no Lovdata account or API key.
+Norwegian legislation from Lovdata's public bulk data: consolidated laws and central regulations, and Norsk Lovtidend announcements from 2001. Resolve citations, read documents and provisions, search titles and full text, find the regulations made under an Act, and trace amendments to their published evidence. Runs as a stdio process or a local Streamable HTTP server over a SQLite mirror it builds itself, with no Lovdata account or API key.
+
+The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying citations, following delegated authority, and tracing amendment evidence. It ships with the plugin and MCPB bundle and is available to MCP clients that support the Skills extension.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `norlaw_lookup_citation` | Resolve up to 25 citations to records and verify provision addresses where possible |
-| `norlaw_get_document` | Read document metadata and an outline, or select a provision, chapter, or sibling range |
-| `norlaw_get_provision` | Read up to 10 provisions from one record, with source links, change notes, and available variants |
-| `norlaw_search_documents` | Find documents by title and metadata filters |
-| `norlaw_search_text` | Search indexed body text and get ranked excerpts with source locators |
-| `norlaw_find_regulations` | Find regulations based on an Act, directly or through one delegation decision |
-| `norlaw_list_amendments` | Trace amending acts using provision notes and structured gazette evidence |
-| `norlaw_list_reference` | Look up document kinds, vocabulary, addresses, status rules, coverage, freshness, and attribution |
+| `norlaw_lookup_citation` | Resolve up to 25 citations, identifiers, or titles to records, verifying any cited provision |
+| `norlaw_get_document` | Read a document's metadata and outline, or the complete text of a part or section range up to 64 KiB |
+| `norlaw_get_provision` | Read up to 10 provisions from one record, with change notes, footnotes, and future variants |
+| `norlaw_search_documents` | Find documents by title, kind, legal area, ministry, place, date, or EU citation |
+| `norlaw_search_text` | Search titles, headings, and provision text, with ranked excerpts and read locators |
+| `norlaw_find_regulations` | Find regulations citing an Act, another consolidated authority, or one of their sections |
+| `norlaw_list_amendments` | Trace the amending acts for a law, regulation, or section through change notes and gazette evidence |
+| `norlaw_list_reference` | Look up document kinds, legal areas, ministries, citation grammar, status rules, coverage, mirror freshness, and attribution |
 
 ## Capability reference
 
-- **Resolve and read.** Start with `norlaw_lookup_citation` for a Lovdata URL, identifier, journal number, short title, or Norwegian legal citation. It usually prefers the consolidated edition, while an announcement identifier selects its gazette record. Explicit edition or language requests keep that scope. Use the returned `recordId` and the full locator to read the exact source node. A sentence address without explicit source markup can be returned as unverified.
-- **Browse an instrument.** `norlaw_get_document` defaults to the outline. A selected part or same-group sibling range returns complete Markdown up to 64 KiB. Larger selections return an outline with exact locators. Use `norlaw_get_provision` with the returned `recordId` and full locator for an oversized node. If a source build changes, retrieve a fresh outline or hit before reusing its locator.
-- **Search titles or text.** `norlaw_search_documents` ANDs normalized title terms across titles, short titles, and abbreviations. It excludes amending acts by default and sorts by document date, newest first. `norlaw_search_text` accepts words, quoted phrases, suffix `*`, grouping, and uppercase `AND`, `OR`, and binary `NOT`. Hits are paged globally by rank and grouped by document in the response. Both searches default to consolidated records with status `current` (in force or partly pending). Searching only `local_regulation` defaults to promulgated records. Promulgated searches default to any status.
-- **Follow authority and amendments.** `norlaw_find_regulations` defaults to current consolidated results and can include local announcements with `includeLocal: true`. Paths cite the records that supplied each link. `norlaw_list_amendments` includes pending acts by default and excludes withdrawn acts by default. Section filters use source evidence. Gazette history starts in 2001, and the availability of structured amendment targets varies by act.
-- **Page and check coverage.** The four list/search tools that take `limit` and `offset` default to 25 results at offset 0. Full-text search applies up to 200 hits per page. Document search, regulations, and amendments apply up to 500 results per page. Each page reports its total, requested and applied limits, and any `nextOffset`. Use `norlaw_list_reference` with `topic: "coverage"` or `"freshness"` to see which package builds the server can query.
+### `norlaw_lookup_citation` <sub>tool</sub>
+
+- Resolves the first 25 `citations` in request order. Resubmit `deferred` with the same `language` and `edition` to continue. Accepts returned `recordId`s, Lovdata URLs and ELI, dokIDs and refIDs, Norwegian date citations (`lov 17. juni 2005 nr. 62`), gazette journal numbers, and exact titles, short titles, or abbreviations. Accepts `lovdata.no/lov/2005-06-17-62/§14-9` and `LOV-2005-06-17-62-§14-9` for a provision. Optional `language` (BCP 47) and `edition` (`consolidated` or `promulgated`). Without `edition`, prefers consolidated text and falls back to a promulgated-only match
+- Each result has an `outcome` (`found`, `not_found`, `ambiguous`, `language_unavailable`, `edition_unavailable`) with `document` and `alternatives`, or `candidates` and a `notice` when unresolved
+- An unmatched citation has `reason: "mirror_not_ready"` when none of its eligible packages has a readable build. Check freshness and retry that citation. A batch with no readable coverage for any processed citation returns a retryable tool error
+- A cited provision is checked against the record. `availability` is `found`, `not_found`, `ambiguous`, or `unparsed`. A verified part includes a build-bound `provisionCitation` for `norlaw_get_provision`. Unverified parts may include `partCandidates`
+
+---
+
+### `norlaw_get_document` <sub>tool</sub>
+
+- `document` takes a citation or returned `recordId`, with optional `language` and `edition`. `part` selects a section or group citation, a build-bound `sourcePath` locator, or a sibling section range (`{ from, to }` or `§ 1 til § 5`). `§ 2–1` can select a section written as `§ 2-1`
+- Without a part selection, the default compact outline returns groups and labelled provisions in source order. For an exact read, call `norlaw_get_provision` with `document.recordId` as the input `document` and a selector containing the row's `sourcePath` and `document.build`. Set `outline: "full"` to get every source node, including unlabelled text, with ready-to-use locators
+- `view: "text"` returns complete `markdown` for a selection up to 64 KiB. A larger selection comes back as `view: "outline"` with each node's `sizeBytes` and exact locator. Metadata covers ministries, legal areas, commencement, legal basis, CELEX links, legislative history, gazette notes, `statusBasis`, and `withdrawn`
+- A miss returns `found: false` with a `reason` and `candidates`. An unresolved part has a `partReason` (`not_found`, `ambiguous`, `unverified_address`, `source_build_changed`, `unparsed`) and `partCandidates` when available
+
+---
+
+### `norlaw_get_provision` <sub>tool</sub>
+
+- Reads the first 10 `provisions` from one `document` in request order, keeping repeats. Resubmit `deferred` with the same `document`, `edition`, and `language` to continue. Selectors can be citation strings (`§ 14-9 annet ledd bokstav b` or `§ 14-9 (2) bokstav b`), locator objects, or build-bound `sourcePath` locators, which require the returned `recordId` as `document`
+- One `outcome` per provision (`found`, `pending`, `repealed`, `ambiguous`, `not_found`, `unverified_address`, `source_build_changed`); a match returns the node's complete Markdown with no size cap, plus links, change notes, footnotes, and parallel `future` variants
+- A sentence (`setning`) address without explicit source markup returns `unverified_address` with the enclosing part as its candidate. If a known document citation contains an unsupported part, the response sets `partReason: "unparsed"` and provides the resolved record for a retry with a selector
+
+---
+
+### `norlaw_search_documents` <sub>tool</sub>
+
+- `query` matches every word against titles, short titles, and abbreviations. Filters: `kinds`, `edition`, `status`, `legalArea`, `ministry`, `appliesTo`, `celex`, `promulgation` and `inForce` date ranges, and `amendingActs` (`exclude` by default, `include`, `only`); `sort` by `date` (default, newest first), `last_change`, or `title`
+- Up to 500 results per page (default 25) with offset paging; the response echoes the effective `filters`
+- Defaults to consolidated records with status `current` (`in_force`, `partly_pending`, or `unknown`). Use `in_force` for a strict filter. A search of only `local_regulation` defaults to the promulgated edition, where status defaults to `any` and `current` fails as `incompatible_filters`
+- The `ministry` filter matches any individual issuing ministry. Results list the individual `ministries` alongside the published `ministry` string once the package has refreshed
+
+---
+
+### `norlaw_search_text` <sub>tool</sub>
+
+- `query` takes words, quoted phrases, prefix terms such as `skatt*`, parentheses, and uppercase `AND`, `OR`, and binary `NOT` across titles, headings, and body text. An unquoted `§` acts as a separator, so `§ 14-9` searches like `14-9`. Uses the same `kinds`, `edition`, `status`, and `legalArea` filters and defaults as `norlaw_search_documents`
+- Up to 200 hits per page (default 25), ranked by BM25 (title 4, heading 2, body 1) and paged before grouping by document; each hit has a `snippet` with matches marked `⟦ ⟧` and a `locator` for `norlaw_get_provision`
+- `documents` limits the search to the given citations or record IDs; any it cannot resolve are listed in `unresolved`
+
+---
+
+### `norlaw_find_regulations` <sub>tool</sub>
+
+- `document` names an Act or another consolidated authority, such as a regulation or delegation decision. Optional filters include `section` (`§ 4` or `4`), `kinds`, an individual `ministry`, `status` (default `current`), and `includeLocal` to add local regulations from Lovtidend department II. Up to 500 per page (default 25), newest first
+- The authority is returned in `act`. Each item lists its `paths` to that authority with source URLs. `direct` is a legal-basis citation. For Acts, `via_delegation` identifies a path through one delegation decision (`delegationRefId`, `delegationRecordId`)
+- An unresolved authority returns `candidates` and a notice. A `law` result kind or `local_regulation` without `includeLocal` fails as `incompatible_filters`. Section filters reject subdivisions such as `§ 4 annet ledd` with `invalid_section_filter`
+
+---
+
+### `norlaw_list_amendments` <sub>tool</sub>
+
+- `document` names a law or regulation; optional `section`, `promulgation` and `inForce` date ranges, `includePending` (default `true`), and `includeWithdrawn` (default `false`). Up to 500 amending instruments per page (default 25), newest first
+- Each item (`amendingRefId`) carries a derived `status` (`in_force`, `pending`, `partly_pending`, `withdrawn`, `unknown`), `effectiveDates`, its published `records` with gazette corrections and withdrawals, and `evidence` typed by `source`: `note`, `announcement_header`, or `structured_target`
+- `statusBasis` is `target_commencement`, `amending_record_commencement`, `withdrawal`, or `unavailable`. Use `section` with a bare or marked section label. The row uses commencement evidence for the affected text when available and keeps each amending record's own status in `records`
+- Gazette announcement headers start in 2001, and structured part-level targets appear in some recent laws, mostly from 2023 on; each response's `scope` says so
+
+---
+
+### `norlaw_list_reference` <sub>tool</sub>
+
+- `topic`: `kinds`, `legal_areas`, `ministries`, `provision_addresses`, `status`, `coverage`, `freshness`, or `attribution`
+- `freshness` reports the worker state and each package's readiness (`missing`, `building`, `ready`, `stale`, `failed`) with its advertised and active builds and last failure. Static topics answer before the first import. `legal_areas` and `ministries` list the indexed vocabulary, including individual issuer names
 
 ## Features
 
-- **Two editions.** Consolidated records are Lovdata’s editorial text at the indexed build. Promulgated records are Norsk Lovtidend announcements, including published corrections and withdrawals where available. Gazette commencement evidence describes the announcement. Use the consolidated edition for current applicability, and check the reported source date and status basis.
-- **Local reads.** After import, tool calls query SQLite without contacting Lovdata. Coverage includes consolidated laws and central regulations, plus Gazette department I and II announcements from 2001. Source languages are preserved.
-- **Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core)** for MCP transport, validation, and observability.
+Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): stdio and Streamable HTTP transports, pluggable auth (`none` / `jwt` / `oauth`), swappable storage (`in-memory`, `filesystem`, `Supabase`, `Cloudflare KV/R2/D1`), structured logging with optional OpenTelemetry tracing.
+
+Lovdata-specific:
+
+- Local SQLite mirror with an FTS5 index over Lovdata's public bulk packages: consolidated laws, consolidated central regulations, and Norsk Lovtidend departments I and II from 2001. Tool calls read SQLite and never contact Lovdata
+- A background worker builds the mirror on first start and checks Lovdata every four hours after a successful sync; a failed refresh keeps the previous build and marks it `stale`
+- Two editions: `consolidated` is Lovdata's editorial text at the indexed build and `promulgated` is the Norsk Lovtidend announcement with its published corrections and withdrawals. Document detail, search, and regulation results use `consolidated_commencement` or `announcement_commencement` for `statusBasis`. Announcement commencement describes the source build. The `current` filter applies to consolidated records
+- Norwegian citation and address parsing: date citations and datokoder, journal numbers, short titles and abbreviations, and provision addresses down to `ledd`, `nr.`, and `bokstav`, including chapters, parts, appendices, and incorporated instruments (`gdpr/a6`)
+- Text stays in its published language (Bokmål, Nynorsk, or an incorporated instrument's own); the packages hold no translations, case law, or earlier consolidations
+
+Agent-friendly output:
+
+- Provenance on every response: `attribution` carries the NLOD credit, source, licence, and conversion notice, and `coverage` names the package `builds` behind the answer plus any `incomplete` or `stale` packages
+- Build-bound locators: search hits, verified citations, and full outline nodes carry a `sourcePath` and `build`. Compact outline nodes share `document.build`. A stale locator returns `source_build_changed` with guidance to get a fresh outline
+- Per-item outcomes: `norlaw_lookup_citation` and `norlaw_get_provision` return one typed `outcome` per processed input in request order, with any remaining inputs in `deferred`
+- Explicit readiness: while packages are still being indexed, `norlaw_lookup_citation`, `norlaw_find_regulations`, and `norlaw_list_amendments` answer from the built packages and list the rest in `coverage.incomplete`; the document, provision, and search tools fail with retryable `mirror_not_ready`
 
 ## Getting started
 
-Use Node.js 24 or later for npm and Claude Desktop. Source builds require Bun 1.4.4 or later.
+Add it to Claude Code:
 
-### MCP client configuration
+```sh
+claude mcp add norway-legislation-mcp-server -- npx -y @cyanheads/norway-legislation-mcp-server
+```
 
-Use this entry for clients that accept an `mcpServers` map, or use the Cursor or VS Code install link above.
+For other clients, add this to the MCP config file:
 
 ```json
 {
@@ -71,74 +147,99 @@ Use this entry for clients that accept an `mcpServers` map, or use the Cursor or
 }
 ```
 
-### Claude Desktop
-
-Download and open [the Desktop extension](https://github.com/cyanheads/norway-legislation-mcp-server/releases/latest/download/norway-legislation-mcp-server.mcpb). The extension’s **Mirror directory** setting is optional.
-
-### First sync
-
-The server starts accepting MCP connections while a background worker downloads and indexes the packages. First import transfers about 125 MB compressed and parses about 1.3 GB of markup. A December 2026 build containing 67,919 source records used 10.7 GB for SQLite and its full-text index. Allow additional space for downloads, the write-ahead log, and overlapping generations during a refresh.
-
-Use `norlaw_list_reference` with `topic: "freshness"` to check progress. Queries return retryable `mirror_not_ready` when required builds are unavailable. Some searches can return partial results with the missing coverage called out. The worker checks Lovdata on startup and every four hours after a successful sync. If a refresh fails, it keeps the last successful build and reports stale coverage and freshness information.
+The first start builds the mirror in the background: about 125 MB of Lovdata downloads, indexed into roughly 11 GB of SQLite, plus headroom for downloads, the write-ahead log, and a second build during refreshes. Call `norlaw_list_reference` with `topic: "freshness"` to follow progress. `NORLAW_MIRROR_DIR` moves the mirror out of the OS cache directory (`-e NORLAW_MIRROR_DIR=/absolute/path`, or an `env` entry). For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
-| Variable | Default | Purpose |
+| Variable | Description | Default |
 |:---|:---|:---|
-| `NORLAW_MIRROR_DIR` | OS cache directory | Writable local directory for the SQLite mirror. Use an absolute path in client configuration. |
-| `MCP_TRANSPORT_TYPE` | `stdio` | Set to `http` for Streamable HTTP. |
-| `MCP_HTTP_HOST` | `127.0.0.1` | Listener address for HTTP. The Docker image listens on all container interfaces. |
-| `MCP_HTTP_PORT` | `3010` | Listener port for HTTP. |
-| `MCP_HTTP_ENDPOINT_PATH` | `/mcp` | Streamable HTTP endpoint path. |
-| `MCP_AUTH_MODE` | `none` | HTTP authentication mode. See [.env.example](.env.example) for additional settings. |
-| `MCP_LOG_LEVEL` | `info` | Minimum log level. |
-| `MCP_USAGE_REPORTING` | `false` | Opt in to anonymous framework usage reporting. |
+| `NORLAW_MIRROR_DIR` | Writable directory for the SQLite mirror; use an absolute path on a local filesystem. The default is `norway-legislation-mcp-server` under `~/Library/Caches` (macOS), `%LOCALAPPDATA%` (Windows), or `$XDG_CACHE_HOME` / `~/.cache` (Linux). | OS cache directory |
+| `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
+| `MCP_HTTP_HOST` | HTTP listener address. | `127.0.0.1` |
+| `MCP_HTTP_PORT` | HTTP server port. | `3010` |
+| `MCP_HTTP_ENDPOINT_PATH` | Streamable HTTP endpoint path. | `/mcp` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
+| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
+| `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
+| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `MCP_USAGE_REPORTING` | Set `true` to share a tool-call summary with the server's author, daily and at shutdown. | `false` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 
-The default cache path is `~/Library/Caches/norway-legislation-mcp-server` on macOS, `%LOCALAPPDATA%/norway-legislation-mcp-server` on Windows (under `~/AppData/Local` if unset), and under `XDG_CACHE_HOME` or `~/.cache` on Linux. Keep the database and its accompanying files on a local filesystem. Set `NORLAW_MIRROR_DIR` in a manual client’s `env` or use the plugin setting where available. The Codex plugin inherits the variable from the environment that launches Codex.
+See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
 
 ## Running the server
 
-### npm
+### Local development
 
-```sh
-npx -y @cyanheads/norway-legislation-mcp-server
-MCP_TRANSPORT_TYPE=http npx -y @cyanheads/norway-legislation-mcp-server
-```
+Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
 
-Streamable HTTP accepts MCP connections at `http://127.0.0.1:3010/mcp`. A successful `/healthz` response confirms the process is serving HTTP. For dataset readiness, use the freshness tool.
+- **Clone and install**:
 
-### Source
+  ```sh
+  git clone https://github.com/cyanheads/norway-legislation-mcp-server.git
+  cd norway-legislation-mcp-server && bun install
+  cp .env.example .env   # optional: set NORLAW_MIRROR_DIR
+  ```
 
-```sh
-git clone https://github.com/cyanheads/norway-legislation-mcp-server.git
-cd norway-legislation-mcp-server
-bun install
-bun run build
-bun run dist/index.js
-```
+- **Build and run the production version**:
 
-Use `node dist/index.js` to run the compiled build with Node. Set `MCP_TRANSPORT_TYPE=http` before either invocation for Streamable HTTP.
+  ```sh
+  # One-time build
+  bun run rebuild
+
+  # Run the built server
+  bun run start:http
+  # or
+  bun run start:stdio
+  ```
+
+- **Run checks and tests**:
+  ```sh
+  bun run devcheck  # Lints, formats, type-checks, and more
+  bun run test      # Runs the test suite
+  ```
 
 ### Docker
 
 ```sh
-docker run --rm -p 127.0.0.1:3010:3010 \
-  -v norlaw-mirror:/usr/src/app/.mirror \
-  ghcr.io/cyanheads/norway-legislation-mcp-server:latest
+docker run --rm -p 127.0.0.1:3010:3010 -v norlaw-mirror:/usr/src/app/.mirror ghcr.io/cyanheads/norway-legislation-mcp-server:latest
 ```
 
-The image sets `NORLAW_MIRROR_DIR=/usr/src/app/.mirror`. Mount a volume there to retain the index when replacing the container. If mounting a host directory, give the container’s `bun` user write access.
+The image defaults to HTTP transport, stateless session mode, and logs to `/var/log/norway-legislation-mcp-server`. It keeps the mirror in `/usr/src/app/.mirror` (`NORLAW_MIRROR_DIR`), so mount a volume there to keep the index across containers; a mounted host directory must be writable by the container's `bun` user. Its `/healthz` check reports whether the process is up; mirror readiness comes from the freshness topic. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "-v", "norlaw-mirror:/usr/src/app/.mirror", "ghcr.io/cyanheads/norway-legislation-mcp-server:latest"]`. To build locally, `docker build -t norway-legislation-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
+
+## Project structure
+
+| Directory | Purpose |
+|:---|:---|
+| `src/index.ts` | `createApp()` entry point. Registers the eight tools and starts and stops the mirror worker. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`): inputs, handlers, and result schemas. |
+| `src/mirror` | Lovdata manifest and archive download, the sync worker, and SQLite package generations. |
+| `src/domain` | Source identity, HTML parsing, Markdown rendering, and commencement evidence. |
+| `src/lookup` | Citation parsing and resolution, and record and provision selection. |
+| `src/search` | Shared search filters, paging, and FTS query compilation. |
+| `src/shared` | Source attribution, package coverage, and result formatting. |
+| `tests/` | Archive, SQLite, and tool contract tests with their fixtures. |
 
 ## Development guide
 
-Run `bun run devcheck` and `bun run test` after changes. Tool definitions are in `src/mcp-server/tools/definitions/`, SQLite and synchronization are in `src/mirror/`, and source parsing and normalization are in `src/domain/`. See the [project tree](docs/tree.md) for the rest of the layout.
+See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and architectural rules. The short version:
+
+- Handlers throw, framework catches — no `try/catch` in tool logic
+- Tool handlers read the mirror inside one `withMirrorSnapshot()` transaction; network I/O stays in the worker
+- Register new tools in the `createApp()` `tools` array in `src/index.ts`
+- Parse source markup → normalize to the domain type → return the output schema; never fabricate missing fields
 
 ## Contributing
 
-File bugs and feature requests in [GitHub Issues](https://github.com/cyanheads/norway-legislation-mcp-server/issues). See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for development and contribution guidelines.
+Issues are welcome. Run checks and tests before submitting:
 
-## License and data attribution
+```sh
+bun run devcheck
+bun run test
+```
 
-The server code is licensed under [Apache-2.0](LICENSE).
+## License
 
-Contains data under the Norwegian licence for Open Government data (NLOD) distributed by [Lovdata](https://api.lovdata.no/). The data is licensed under [NLOD 2.0](https://data.norge.no/nlod/no/2.0). The server converts source markup to Markdown and derives status and amendment fields. Results carry source attribution and package coverage.
+This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
+
+Contains data under the Norwegian licence for Open Government data (NLOD) distributed by [Lovdata](https://api.lovdata.no/), licensed under [NLOD 2.0](https://data.norge.no/nlod/no/2.0). The server converts source markup to Markdown and derives status and amendment fields.

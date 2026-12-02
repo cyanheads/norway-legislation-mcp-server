@@ -1,6 +1,6 @@
 # norway-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 07:51:30
+Generated on: 2026-12-02 11:33:55
 
 ```text
 norway-legislation-mcp-server/
@@ -135,6 +135,9 @@ norway-legislation-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── norway-legislation-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── domain/
 │   │   ├── change-note.ts
@@ -151,14 +154,11 @@ norway-legislation-mcp-server/
 │   │   ├── lookup-input.ts
 │   │   ├── parse-document-citation.ts
 │   │   ├── parse-part-locator.ts
+│   │   ├── parse-section-filter.ts
 │   │   ├── part-schema.ts
 │   │   ├── resolve-document.ts
 │   │   └── select-part.ts
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   ├── resources/
-│   │   │   └── definitions/
 │   │   └── tools/
 │   │       └── definitions/
 │   │           ├── find-regulations.tool.ts
@@ -184,22 +184,22 @@ norway-legislation-mcp-server/
 │   │   └── result.ts
 │   └── index.ts
 ├── tests/
-│   ├── fuzz/
-│   ├── integration/
 │   ├── mirror/
 │   │   ├── archive-fixtures.ts
 │   │   ├── central-archive.test.ts
 │   │   ├── source-evidence.test.ts
 │   │   └── sync.test.ts
-│   ├── prompts/
-│   ├── resources/
-│   ├── smoke/
 │   └── tools/
+│       ├── batch-lookup.test.ts
 │       ├── citation-and-metadata.test.ts
 │       ├── citation-language.test.ts
+│       ├── document-outline.test.ts
+│       ├── input-spellings.test.ts
 │       ├── mirror-contract.test.ts
 │       ├── mirror-fixture.ts
-│       └── source-label-and-snippet.test.ts
+│       ├── numbered-lookup.test.ts
+│       ├── source-label-and-snippet.test.ts
+│       └── status-and-issuers.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

@@ -2,28 +2,34 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "norway-legislation-mcp-server",
   "version": "0.1.1",
-  "description": "Read Norwegian laws and regulations, resolve citations, search provisions, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "description": "Search and read Norwegian laws and regulations from Lovdata, resolve legal citations, find regulations made under an Act, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/norway-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/norway-legislation-mcp-server",
   "license": "Apache-2.0",
   "keywords": [
+    "norway",
+    "norwegian",
+    "legislation",
+    "law",
+    "regulations",
+    "legal-research",
+    "citations",
+    "lovdata",
     "mcp",
     "mcp-server",
     "model-context-protocol",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
     "ai-agents",
     "ai-tools",
-    "typescript",
-    "cyanheads",
-    "norway",
-    "legislation",
-    "regulations",
-    "citations",
-    "lovdata"
+    "cyanheads"
   ],
   "userConfig": {
     "norlaw_mirror_dir": {
