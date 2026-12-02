@@ -2,17 +2,10 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { SqlValue } from '@cyanheads/mcp-ts-core/mirror';
+import { normalizeAlias } from '../domain/identity.js';
+import { editionSchema, kindSchema } from '../lookup/document-row.js';
 import type { Family } from '../shared/result.js';
 
-export const kind = z.enum([
-  'law',
-  'central_regulation',
-  'delegation_decision',
-  'instruction',
-  'storting_resolution',
-  'local_regulation',
-]);
-export const edition = z.enum(['consolidated', 'promulgated']);
 export const status = z.enum([
   'current',
   'in_force',
@@ -62,13 +55,13 @@ export function page(total: number, requestedLimit: number, offset: number, cap:
 }
 export const searchFilters = {
   kinds: z
-    .array(kind)
+    .array(kindSchema)
     .min(1)
     .optional()
     .describe(
       'Document kinds to include. Use norlaw_list_reference with topic kinds to check edition compatibility.',
     ),
-  edition: edition
+  edition: editionSchema
     .optional()
     .describe(
       'Consolidated text by default. A search restricted to local_regulation defaults to promulgated announcements.',
@@ -136,14 +129,14 @@ export function statusFilter(p: Predicate, state: z.infer<typeof status>) {
   if (state === 'current') where(p, "d.status IN ('in_force','partly_pending')");
   else if (state !== 'any') where(p, 'd.status=?', state);
 }
-export function baseFilters(
-  i: SearchInput,
-  scope: ReturnType<typeof effectiveScope>,
-  legalKey?: string,
-) {
+export function kindFilter(p: Predicate, kinds: z.infer<typeof kindSchema>[] | undefined) {
+  if (kinds) where(p, 'd.kind IN (SELECT value FROM json_each(?))', JSON.stringify(kinds));
+}
+export function baseFilters(i: SearchInput, scope: ReturnType<typeof effectiveScope>) {
   const p: Predicate = { clauses: ['d.edition=?'], params: [scope.edition] };
   statusFilter(p, scope.status);
-  if (i.kinds) where(p, 'd.kind IN (SELECT value FROM json_each(?))', JSON.stringify(i.kinds));
+  kindFilter(p, i.kinds);
+  const legalKey = i.legalArea && normalizeAlias(i.legalArea);
   if (legalKey && i.legalArea) {
     where(
       p,

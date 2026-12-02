@@ -58,6 +58,17 @@ function identity(value: string): Citation | undefined {
   return undefined;
 }
 
+function provisionStart(value: string): number | undefined {
+  const marker =
+    /§|kap(?:ittel|\.)?\s|art(?:ikkel|\.)\s|(?:del|vedlegg)\s*(?:[ivxlcdm]+|\d+)(?=$|[\s,;/:.])/iuy;
+  // Check once per whitespace run, at the start of the next token.
+  for (const whitespace of value.matchAll(/\s+/gu)) {
+    marker.lastIndex = whitespace.index + whitespace[0].length;
+    if (marker.test(value)) return whitespace.index;
+  }
+  return undefined;
+}
+
 /** Parse supported Lovdata source URLs, published IDs, date citations and exact aliases. */
 export function parseDocumentCitation(source: string): Citation {
   const value = source.trim().normalize('NFC');
@@ -89,10 +100,10 @@ export function parseDocumentCitation(source: string): Citation {
     }
   }
 
-  const section = /\s+(?=§|kap(?:ittel|\.)?\s|art(?:ikkel|\.)\s)/iu.exec(value);
-  const text = section ? value.slice(0, section.index).trimEnd() : value;
-  const provision = section ? parsePartLocator(value.slice(section.index)) : undefined;
-  if (section && !provision) return { type: 'invalid' };
+  const section = provisionStart(value);
+  const text = section === undefined ? value : value.slice(0, section);
+  const provision = section === undefined ? undefined : parsePartLocator(value.slice(section));
+  if (section !== undefined && !provision) return { type: 'invalid' };
   const direct = identity(text);
   if (direct) return { ...direct, provision };
   const dateCode = /^(LOV|FOR)-(\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?)$/iu.exec(text);

@@ -48,10 +48,15 @@
     "mcp",
     "mcp-server",
     "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads",
     "norway",
     "legislation",
     "regulations",
-    "citations"
+    "citations",
+    "lovdata"
   ],
   "author": "Casey Hand <casey@caseyjhand.com> (https://caseyjhand.com)",
   "repository": {
@@ -67,6 +72,7 @@
   "publishConfig": {
     "access": "public"
   },
+  "bundledDependencies": ["@cyanheads/mcp-ts-core", "better-sqlite3"],
   "dependencies": {
     "@cyanheads/mcp-ts-core": "^0.13.25",
     "better-sqlite3": "^13.2.0",

@@ -48,7 +48,12 @@ export const sourceBuildSchema = z
   .describe('Archive snapshot and parser revision.');
 
 /** Return the build bound to the row read from the active generation. */
-export function sourceBuild(row: DocumentRow): z.infer<typeof sourceBuildSchema> {
+export function sourceBuild(
+  row: Pick<
+    DocumentRow,
+    'filename' | 'last_modified' | 'size_bytes' | 'built_at' | 'parser_version'
+  >,
+): z.infer<typeof sourceBuildSchema> {
   return {
     filename: row.filename,
     lastModified: row.last_modified,

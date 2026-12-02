@@ -4,7 +4,7 @@
  */
 
 /** Bump when a parser change invalidates persisted body paths or derivations. */
-export const PARSER_VERSION = 3;
+export const PARSER_VERSION = 5;
 
 export type DocumentBase = 'NL' | 'SF' | 'DEL' | 'INS' | 'STV' | 'LTI' | 'LTII';
 export type DocumentKind =

@@ -1,6 +1,6 @@
 # norway-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 07:08:38
+Generated on: 2026-12-02 07:47:19
 
 ```text
 norway-legislation-mcp-server/
@@ -194,9 +194,11 @@ norway-legislation-mcp-server/
 │   ├── resources/
 │   ├── smoke/
 │   └── tools/
+│       ├── citation-and-metadata.test.ts
 │       ├── citation-language.test.ts
 │       ├── mirror-contract.test.ts
-│       └── mirror-fixture.ts
+│       ├── mirror-fixture.ts
+│       └── source-label-and-snippet.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes
@@ -214,6 +216,7 @@ norway-legislation-mcp-server/
 ├── mcp.json
 ├── package.json
 ├── plugin.json
+├── README.md
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json

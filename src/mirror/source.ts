@@ -1,7 +1,7 @@
 /** @fileoverview Validated Lovdata manifest and resumable archive transfer. @module mirror/source */
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { rm, stat, statfs } from 'node:fs/promises';
+import { constants, copyFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { open, rm, stat, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -163,12 +163,67 @@ export async function ensureSpace(build: PackageBuild): Promise<void> {
   }
 }
 
-/** Deterministic partial-download filename, independent of source archive paths. */
-export function downloadPath(build: PackageBuild): string {
-  const key = createHash('sha256')
+function archiveKey(build: PackageBuild): string {
+  return createHash('sha256')
     .update(JSON.stringify([build.filename, build.lastModified, build.sizeBytes]))
     .digest('hex');
-  return join(mirrorDirectory, `${key}.tar.bz2.part`);
+}
+
+function discardPartial(path: string): void {
+  try {
+    rmSync(path, { force: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) throw error;
+    // A losing process may still have its old file open on Windows. Reclaim it on a later run.
+  }
+}
+
+/** Under the sync lease, keep at most one resumable prefix per pending advertised tuple. */
+export function reclaimPartials(pending: PackageBuild[]): ReadonlyMap<string, string> {
+  const expected = new Map(pending.map((build) => [archiveKey(build), build]));
+  const retained = new Map<string, { path: string; size: number }>();
+  for (const entry of readdirSync(mirrorDirectory, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    // Include the legacy tuple-only name so upgrades can resume and reclaim it.
+    const [, key] =
+      /^([a-f0-9]{64})(?:\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?\.tar\.bz2\.part$/u.exec(
+        entry.name,
+      ) ?? [];
+    if (!key) continue;
+    const path = join(mirrorDirectory, entry.name);
+    const build = expected.get(key);
+    const size = build ? statSync(path, { throwIfNoEntry: false })?.size : undefined;
+    const previous = retained.get(key);
+    if (build && size && size <= build.sizeBytes && (!previous || size > previous.size)) {
+      if (previous) discardPartial(previous.path);
+      retained.set(key, { path, size });
+    } else {
+      discardPartial(path);
+    }
+  }
+  return new Map([...retained].map(([key, { path }]) => [key, path]));
+}
+
+/** Under the sync lease, give this writer its own inode and copy a resumable prefix when present. */
+export function ownPartial(
+  build: PackageBuild,
+  owner: string,
+  retained: ReadonlyMap<string, string>,
+): string {
+  const key = archiveKey(build);
+  const path = join(mirrorDirectory, `${key}.${owner}.tar.bz2.part`);
+  const previous = retained.get(key);
+  if (previous) {
+    try {
+      // A stale writer can finish appending to its old inode, so never rename or link that inode to the new writer.
+      copyFileSync(previous, path, constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    discardPartial(previous);
+  }
+  return path;
 }
 
 async function fileSize(path: string): Promise<number> {
@@ -180,15 +235,18 @@ async function fileSize(path: string): Promise<number> {
   }
 }
 
-/** Resume a byte-identical transfer or restart when range evidence fails. */
-export async function download(build: PackageBuild, signal: AbortSignal): Promise<string> {
-  const path = downloadPath(build);
+/** Resume the advertised tuple at its stored offset or restart when range evidence fails. */
+export async function download(
+  build: PackageBuild,
+  path: string,
+  signal: AbortSignal,
+): Promise<void> {
   const route = `get/${encodeURIComponent(build.filename)}`;
   await retry(signal, 30 * 60_000, async (requestSignal) => {
     let offset = await fileSize(path);
     if (offset === build.sizeBytes) return;
     if (offset > build.sizeBytes) {
-      await rm(path);
+      await rm(path, { force: true });
       offset = 0;
     }
     let response = await request(
@@ -204,7 +262,7 @@ export async function download(build: PackageBuild, signal: AbortSignal): Promis
         Number(response.headers.get('content-length')) !== build.sizeBytes - offset)
     ) {
       await response.body?.cancel();
-      await rm(path);
+      await rm(path, { force: true });
       offset = 0;
       response = await request(route, requestSignal);
     }
@@ -219,12 +277,14 @@ export async function download(build: PackageBuild, signal: AbortSignal): Promis
         callback(total > build.sizeBytes ? new MirrorFailure('download_overrun') : null, chunk);
       },
     });
-    const source = Readable.fromWeb(response.body);
     try {
-      await pipeline(source, measure, createWriteStream(path, { flags: offset ? 'a' : 'w' }), {
+      if (!offset) await rm(path, { force: true });
+      const file = await open(path, offset ? constants.O_WRONLY | constants.O_APPEND : 'wx');
+      await pipeline(Readable.fromWeb(response.body), measure, file.createWriteStream(), {
         signal: requestSignal,
       });
     } catch (cause) {
+      if (!response.body.locked) await response.body.cancel();
       if (cause instanceof MirrorFailure) {
         await rm(path, { force: true });
         throw cause;
@@ -236,5 +296,4 @@ export async function download(build: PackageBuild, signal: AbortSignal): Promis
     }
     if (total !== build.sizeBytes) throw new TransientFailure('download_incomplete');
   });
-  return path;
 }

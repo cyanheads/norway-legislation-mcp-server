@@ -9,20 +9,28 @@ import { parseDocument } from '@/domain/parse-document.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'norlaw-source-evidence-'));
 vi.stubEnv('NORLAW_MIRROR_DIR', directory);
-const [{ store, parserVersion }, { documentWriter }, { searchText }, { listAmendments }] =
-  await Promise.all([
-    import('@/mirror/store.js'),
-    import('@/mirror/write-document.js'),
-    import('@/mcp-server/tools/definitions/search-text.tool.js'),
-    import('@/mcp-server/tools/definitions/list-amendments.tool.js'),
-  ]);
+const [
+  { store, parserVersion },
+  { documentWriter },
+  { searchText },
+  { listAmendments },
+  { searchDocuments },
+  { lookupCitation },
+] = await Promise.all([
+  import('@/mirror/store.js'),
+  import('@/mirror/write-document.js'),
+  import('@/mcp-server/tools/definitions/search-text.tool.js'),
+  import('@/mcp-server/tools/definitions/list-amendments.tool.js'),
+  import('@/mcp-server/tools/definitions/search-documents.tool.js'),
+  import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
+]);
 
 const act = 'lov/2007-06-29-75';
 const amendment = 'lov/2024-04-15-2';
 const build = '2025-11-01T00:00:00.000Z';
 const filename = 'gjeldende-lover.tar.bz2';
-const record = (refId: string, title: string, body: string) =>
-  `<header class="documentHeader"><dl><dd class="refid">${refId}</dd><dd class="dokid">NL/${refId}</dd><dd class="title">${title}</dd><dd class="dateInForce">2024-05-01</dd></dl></header><main class="documentBody">${body}</main>`;
+const record = (refId: string, title: string, body: string, headers = '', language = 'nb') =>
+  `<html lang="${language}"><header class="documentHeader"><dl><dd class="refid">${refId}</dd><dd class="dokid">NL/${refId}</dd><dd class="title">${title}</dd><dd class="dateInForce">2024-05-01</dd>${headers}</dl></header><main class="documentBody">${body}</main></html>`;
 
 beforeAll(async () => {
   const db = await store.raw();
@@ -64,6 +72,71 @@ beforeAll(async () => {
         { filename, member: 'nl/nl-20240415-002.xml', lastModified: build },
       ),
     );
+    const predecessor = 'lov/1977-02-04-4';
+    for (const [member, markup] of [
+      [
+        'nl/nl-19770204-004.xml',
+        record(predecessor, 'Lov om arbeidervern og arbeidsmiljø', '<p>Tidligere lov.</p>'),
+      ],
+      [
+        'nl/nl-20050617-062.xml',
+        record(
+          'lov/2005-06-17-62',
+          'Lov om arbeidsmiljø, arbeidstid og stillingsvern mv. (arbeidsmiljøloven)',
+          '<p>Tidligere lov oppheves.</p>',
+          `<dd class="titleShort">Arbeidsmiljøloven – aml</dd><dd class="changesToDocuments"><a href="${predecessor}">${predecessor}</a></dd>`,
+        ),
+      ],
+      [
+        'nl/nl-20230101-001.xml',
+        record(
+          'lov/2023-01-01-1',
+          'Lov om endringar i arbeidsmiljøloven',
+          '<p>Endring i en annen lov.</p>',
+        ),
+      ],
+      [
+        'nl/nl-20230101-002.xml',
+        record(
+          'lov/2023-01-01-2',
+          'Lov om opphevelse av arbeidsmiljøloven',
+          '<p>Opphevelse av en annen lov.</p>',
+        ),
+      ],
+      [
+        'nl/nl-20230101-003.xml',
+        record('lov/2023-01-01-3', 'Lov om endring av juridisk kjønn', '<p>Et eget regelverk.</p>'),
+      ],
+      [
+        'nl/nl-20230101-004.xml',
+        record(
+          'lov/2023-01-01-4',
+          'Lov om endring av lov om kringkasting',
+          '<p>Endring i en annen lov.</p>',
+        ),
+      ],
+      [
+        'nl/nl-18140517-000.xml',
+        record(
+          'lov/1814-05-17',
+          'Kongeriket Norges Grunnlov',
+          '<article class="legalArticle" data-name="§100" id="paragraf-100"><h2>§ 100.</h2><p>Ytringsfrihet.</p></article>',
+          '<dd class="titleShort">Grunnloven (bokmål) – Grl.</dd>',
+        ),
+      ],
+      [
+        'nl/nl-18140517-000-nn.xml',
+        record(
+          'lov/1814-05-17',
+          'Kongeriket Noregs grunnlov',
+          '<article class="legalArticle" data-name="§100" id="paragraf-100"><h2>§ 100.</h2><p>Ytringsfridom.</p></article>',
+          '<dd class="titleShort">Grunnlova (nynorsk) – Grl.</dd>',
+          'nn',
+        ),
+      ],
+    ] as const) {
+      write(generation, parseDocument(markup, { filename, member, lastModified: build }));
+    }
     db.prepare('UPDATE packages SET active_generation=? WHERE filename=?').run(
       generation,
       filename,
@@ -72,6 +145,144 @@ beforeAll(async () => {
       SELECT p.id,p.doc_id,d.title,COALESCE(p.heading,''),p.plain_text
       FROM parts p JOIN active_documents d ON d.id = p.doc_id
       WHERE p.searchable = 1 AND p.plain_text <> ''`);
+  });
+});
+
+it('keeps the principal replacement Act in default search and retains its amendment evidence', async () => {
+  const query = {
+    query: 'arbeidsmiljøloven',
+    kinds: ['law' as const],
+    sort: 'title' as const,
+    limit: 1,
+  };
+  expect(payload(await runToolContract(searchDocuments, query))).toMatchObject({
+    total: 1,
+    items: [{ refId: 'lov/2005-06-17-62' }],
+  });
+  expect(
+    payload(await runToolContract(searchDocuments, { ...query, amendingActs: 'only' })),
+  ).toMatchObject({
+    total: 2,
+    nextOffset: 1,
+    items: [{ refId: 'lov/2023-01-01-1' }],
+  });
+  expect(
+    payload(await runToolContract(searchDocuments, { ...query, amendingActs: 'only', offset: 1 })),
+  ).toMatchObject({
+    total: 2,
+    items: [{ refId: 'lov/2023-01-01-2' }],
+  });
+  expect(
+    payload(
+      await runToolContract(searchDocuments, {
+        ...query,
+        amendingActs: 'include',
+        offset: 3,
+        limit: 501,
+      }),
+    ),
+  ).toMatchObject({
+    total: 3,
+    items: [],
+    limit: 500,
+    requestedLimit: 501,
+  });
+  expect(
+    payload(
+      await runToolContract(searchDocuments, { ...query, query: 'endring av juridisk kjønn' }),
+    ),
+  ).toMatchObject({
+    total: 1,
+    items: [{ refId: 'lov/2023-01-01-3' }],
+  });
+  expect(
+    payload(
+      await runToolContract(searchDocuments, {
+        ...query,
+        query: 'kringkasting',
+        amendingActs: 'only',
+      }),
+    ),
+  ).toMatchObject({ total: 1, items: [{ refId: 'lov/2023-01-01-4' }] });
+  expect(
+    payload(await runToolContract(searchDocuments, { ...query, query: 'kringkasting' })),
+  ).toMatchObject({
+    total: 0,
+    items: [],
+    notice: expect.stringContaining('norlaw_search_text'),
+  });
+  expect(
+    payload(await runToolContract(listAmendments, { document: 'lov/1977-02-04-4' })),
+  ).toMatchObject({
+    total: 1,
+    items: [
+      {
+        amendingRefId: 'lov/2005-06-17-62',
+        evidence: [
+          {
+            source: 'announcement_header',
+            edition: 'consolidated',
+            language: 'nb',
+            build: { filename, lastModified: build },
+          },
+        ],
+      },
+    ],
+  });
+  const invalid = await runToolContract(searchDocuments, { ...query, offset: -1 });
+  expect(invalid.isError).toBe(true);
+  expect(invalid.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.InvalidParams },
+  });
+  expect(invalid.content).toContainEqual({
+    type: 'text',
+    text: expect.stringContaining('offset'),
+  });
+});
+
+it('resolves unqualified Constitution aliases in their published standards and preserves exact variants', async () => {
+  const citations = [
+    'Grunnloven § 100',
+    'Grunnlova § 100',
+    'Grunnloven (bokmål) § 100',
+    'Grunnlova (nynorsk) § 100',
+    'Grunnlova (bokmål) § 100',
+  ];
+  const result = lookupCitation.output.parse(
+    payload(await runToolContract(lookupCitation, { citations })),
+  );
+  expect(result.results).toMatchObject(
+    citations.map((citation, index) => {
+      if (index === 4)
+        return {
+          citation,
+          outcome: 'not_found',
+          notice: expect.stringContaining('norlaw_search_documents'),
+        };
+      const language = index % 2 ? 'nn' : 'nb';
+      return {
+        citation,
+        outcome: 'found',
+        availability: 'found',
+        document: {
+          language,
+          refId: language === 'nb' ? 'lov/1814-05-17' : 'lov/1814-05-17-nn',
+          shortTitle: language === 'nb' ? 'Grunnloven (bokmål)' : 'Grunnlova (nynorsk)',
+        },
+        provisionCitation: { label: '§100', elementId: 'paragraf-100' },
+      };
+    }),
+  );
+  const invalid = await runToolContract(lookupCitation, {
+    citations: Array<string>(26).fill(citations[0] ?? ''),
+  });
+  expect(invalid.isError).toBe(true);
+  expect(invalid.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.InvalidParams },
+  });
+  expect(invalid.content).toContainEqual({
+    type: 'text',
+    text: expect.stringContaining('citations'),
   });
 });
 
@@ -87,7 +298,14 @@ function payload(result: Awaited<ReturnType<typeof runToolContract>>) {
   );
   expect(result.isError).not.toBe(true);
   if (content?.type !== 'text') throw new Error('Expected formatted JSON');
-  expect(JSON.parse(content.text)).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
+  const structured: { notice?: unknown } = result.structuredContent ?? {};
+  const { notice, ...data } = structured;
+  if (typeof notice === 'string' && result.content.length > 1) {
+    expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining(notice) });
+    expect(JSON.parse(content.text)).toEqual(JSON.parse(JSON.stringify(data)));
+  } else {
+    expect(JSON.parse(content.text)).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
+  }
   return result.structuredContent;
 }
 

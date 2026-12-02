@@ -7,12 +7,13 @@ import { parseDocument } from '../domain/parse-document.js';
 import { readArchive } from './archive.js';
 import {
   download,
-  downloadPath,
   ensureSpace,
   fetchManifest,
   MirrorFailure,
+  ownPartial,
   type PackageBuild,
   packageScope,
+  reclaimPartials,
 } from './source.js';
 import { parserVersion, store } from './store.js';
 import { documentWriter } from './write-document.js';
@@ -36,7 +37,7 @@ function sameBuild(a: PackageBuild, b: PackageBuild | undefined): boolean {
   return a.lastModified === b?.lastModified && a.sizeBytes === b?.sizeBytes;
 }
 
-function fenced<T>(db: SqliteHandle, signal: AbortSignal, write: () => T): T {
+function fenced<T>(db: SqliteHandle, signal: AbortSignal, write: (owner: string) => T): T {
   signal.throwIfAborted();
   return db.transaction(() => {
     if (
@@ -48,7 +49,7 @@ function fenced<T>(db: SqliteHandle, signal: AbortSignal, write: () => T): T {
     ) {
       throw new MirrorFailure('sync_lease_lost');
     }
-    return write();
+    return write(lease.owner);
   }, 'immediate');
 }
 
@@ -191,15 +192,19 @@ export const mirror = defineMirror({
       throw error;
     }
     const missing = fenced(db, signal, () => recordManifest(db, builds, new Date().toISOString()));
+    const readyPackage = db.prepare(
+      `SELECT 1 FROM packages WHERE filename = ? AND status = 'ready'`,
+    );
+    const retained = fenced(db, signal, () =>
+      reclaimPartials(builds.filter((build) => !readyPackage.get(build.filename))),
+    );
     const writeDocument = documentWriter(db);
     let failed: unknown;
     for (const build of builds) {
       const retired = missing
         .filter((previous) => replaces(build, previous.filename))
         .map((previous) => previous.filename);
-      const ready = db
-        .prepare(`SELECT 1 FROM packages WHERE filename = ? AND status = 'ready'`)
-        .get(build.filename);
+      const ready = readyPackage.get(build.filename);
       if (ready && !retired.length) {
         yield {
           records: [
@@ -215,11 +220,14 @@ export const mirror = defineMirror({
       }
       try {
         let work: Work | undefined;
+        let partial: string | undefined;
         if (!ready) {
           await ensureSpace(build);
           const stage = fenced(db, signal, () => beginStage(db, build));
           work = stage;
-          const path = await download(build, signal);
+          const path = fenced(db, signal, (owner) => ownPartial(build, owner, retained));
+          partial = path;
+          await download(build, path, signal);
           try {
             await readArchive(path, build, signal, (html, member) => {
               const document = parseDocument(html, {
@@ -270,7 +278,10 @@ export const mirror = defineMirror({
             .run(build.filename),
         );
         db.exec('PRAGMA wal_checkpoint(PASSIVE)');
-        fenced(db, signal, () => rmSync(downloadPath(build), { force: true }));
+        if (partial) {
+          const path = partial;
+          fenced(db, signal, () => rmSync(path, { force: true }));
+        }
         yield {
           records: [
             {

@@ -2,7 +2,13 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import type { AmendmentEvidence, ParsedDocument } from '../../../domain/document.js';
 import { normalizePartLabel } from '../../../domain/identity.js';
-import { documentSummary, summarySchema } from '../../../lookup/document-row.js';
+import {
+  documentSummary,
+  editionSchema,
+  sourceBuild,
+  sourceBuildSchema,
+  summarySchema,
+} from '../../../lookup/document-row.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
@@ -37,6 +43,9 @@ const proof = z
   .object({
     source: z.enum(['note', 'announcement_header', 'structured_target']).describe('Evidence type.'),
     recordId: z.string().describe('Provenance record ID.'),
+    edition: editionSchema.describe('Edition that supplies the evidence.'),
+    language: z.string().optional().describe('Published language of the evidence record.'),
+    build: sourceBuildSchema.describe('Exact archive build supplying the evidence.'),
     url: z.string().describe('URL of the source record or part.'),
     section: z.string().optional().describe('Affected section.'),
     partPath: z.string().optional().describe('Fine-grained target address.'),
@@ -139,10 +148,16 @@ export const listAmendments = tool('norlaw_list_amendments', {
           candidates: r.candidates.map(documentSummary),
         };
       }
-      type EvidenceRow = { data: string; record_id: string; url: string; last_modified: string };
+      type EvidenceRow = Parameters<typeof sourceBuild>[0] & {
+        data: string;
+        record_id: string;
+        url: string;
+        edition: ParsedDocument['edition'];
+        language: string | null;
+      };
       const section = i.section && normalizePartLabel(i.section);
       const sql =
-        "SELECT e.data,d.record_id,d.last_modified,coalesce(json_extract(p.data,'$.url'),json_extract(d.metadata,'$.url')) AS url FROM amendment_evidence e JOIN active_documents d ON d.id=e.doc_id LEFT JOIN parts p ON p.id=e.part_id WHERE e.affected_ref_id=?" +
+        "SELECT e.data,d.record_id,d.last_modified,d.filename,d.size_bytes,d.built_at,d.parser_version,d.edition,d.language,coalesce(json_extract(p.data,'$.url'),json_extract(d.metadata,'$.url')) AS url FROM amendment_evidence e JOIN active_documents d ON d.id=e.doc_id LEFT JOIN parts p ON p.id=e.part_id WHERE e.affected_ref_id=?" +
         (section !== undefined
           ? " AND (e.section_key=? OR (json_extract(e.data,'$.move.to.refId')=e.affected_ref_id AND json_extract(e.data,'$.move.to.section')=?))"
           : '') +
@@ -172,6 +187,9 @@ export const listAmendments = tool('norlaw_list_amendments', {
         group.evidence.push({
           source: v.type,
           recordId: e.record_id,
+          edition: e.edition,
+          ...(e.language && { language: e.language }),
+          build: sourceBuild(e),
           url: e.url,
           section: v.section,
           partPath: v.partPath,

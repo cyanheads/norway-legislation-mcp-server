@@ -113,6 +113,12 @@ export function selectPart(
   const query = typeof selector === 'string' ? parsePartLocator(selector) : selector;
   if (!query) {
     const address = typeof selector === 'string' ? selector.trim() : '';
+    const label = address.normalize('NFC').toLowerCase();
+    const groups = parts.filter(
+      (part) =>
+        part.kind === 'group' && part.label?.trim().normalize('NFC').toLowerCase() === label,
+    );
+    if (groups.length) return choosePart(groups);
     const exact = parts.filter(
       (part) =>
         part.absoluteAddress === address || part.elementId === address || part.url === address,

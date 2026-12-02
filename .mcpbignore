@@ -1,5 +1,6 @@
 
 /docs/idea.md
+/.mirror/
 /field-test/
 /docs/field-test/
 # Paths `mcpb pack` leaves out of the bundle. It reads this file, not

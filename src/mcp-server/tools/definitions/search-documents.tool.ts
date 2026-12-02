@@ -87,7 +87,7 @@ export const searchDocuments = tool('norlaw_search_documents', {
     const scope = effectiveScope(i);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness, scope.families, 'complete');
-      const p = baseFilters(i, scope, i.legalArea && normalizeAlias(i.legalArea));
+      const p = baseFilters(i, scope);
       if (i.amendingActs !== 'include') where(p, 'd.amending=?', i.amendingActs === 'only' ? 1 : 0);
       if (i.ministry) where(p, 'd.ministry_key=?', normalizeAlias(i.ministry));
       if (i.celex) {
@@ -107,8 +107,17 @@ export const searchDocuments = tool('norlaw_search_documents', {
             throw validationError('Supply at least one letter or digit in search terms.', {
               reason: 'empty_terms',
             });
-          for (const token of new Set(normalized.split(' ')))
-            where(p, `d.id IN (SELECT doc_id FROM ${table} WHERE ${column}=?)`, token);
+          // Each document has at most one indexed row per token.
+          where(
+            p,
+            `d.id IN (
+              WITH requested AS (SELECT value FROM json_each(?))
+              SELECT terms.doc_id FROM requested
+              CROSS JOIN ${table} terms ON terms.${column}=requested.value
+              GROUP BY terms.doc_id HAVING COUNT(*)=(SELECT COUNT(*) FROM requested)
+            )`,
+            JSON.stringify([...new Set(normalized.split(' '))]),
+          );
         }
       }
       if (i.promulgation?.from) where(p, 'd.promulgation_date>=?', i.promulgation.from);
@@ -120,9 +129,9 @@ export const searchDocuments = tool('norlaw_search_documents', {
           i.inForce.from ?? '0000-01-01',
           i.inForce.to ?? '9999-12-31',
         );
-      const from = ' FROM active_documents d WHERE ' + p.clauses.join(' AND ');
+      const from = ` FROM active_documents d WHERE ${p.clauses.join(' AND ')}`;
       const total =
-        db.prepare<{ n: number }>('SELECT COUNT(*) AS n' + from).get(...p.params)?.n ?? 0;
+        db.prepare<{ n: number }>(`SELECT COUNT(*) AS n${from}`).get(...p.params)?.n ?? 0;
       const pagination = page(total, i.limit, i.offset, 500);
       const sort = {
         date: 'd.promulgation_date DESC NULLS LAST',
@@ -131,11 +140,7 @@ export const searchDocuments = tool('norlaw_search_documents', {
       }[i.sort];
       const rows = db
         .prepare<DocumentRow>(
-          'SELECT d.*' +
-            from +
-            ' ORDER BY ' +
-            sort +
-            ', d.ref_id,d.dok_id,d.record_id LIMIT ? OFFSET ?',
+          `SELECT d.*${from} ORDER BY ${sort}, d.ref_id,d.dok_id,d.record_id LIMIT ? OFFSET ?`,
         )
         .all(...p.params, pagination.limit, i.offset);
       const items = rows.map((row) => {

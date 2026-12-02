@@ -54,7 +54,7 @@ export function ftsExpression(query: string): string {
       continue;
     }
     if (t === '""') invalid();
-    parts.push(t.startsWith('"') ? t : '"' + t + '"');
+    parts.push(t.startsWith('"') ? t : `"${t}"`);
     expectTerm = false;
     suffixAllowed = true;
   }

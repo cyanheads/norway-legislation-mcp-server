@@ -2,7 +2,7 @@
 
 import { execFile } from 'node:child_process';
 import { watch } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -195,18 +195,101 @@ describe('mirror sync worker', () => {
     });
   });
 
+  it('keeps the successor’s partial intact when the expired worker finishes its transfer', async () => {
+    const pending = Promise.withResolvers<Response>();
+    const requested = Promise.withResolvers<void>();
+    fetch
+      .mockResolvedValueOnce(manifest(replacement, replacementTime))
+      .mockImplementationOnce(() => {
+        requested.resolve();
+        return pending.promise;
+      });
+    const first = mirror.runSync({ mode: 'init' });
+    const expired = expect(first).rejects.toMatchObject({ data: { reason: 'sync_lease_lost' } });
+    await requested.promise;
+    const db = await store.raw();
+    db.exec('UPDATE mirror_sync_lease SET expires_at = 0 WHERE id = 1');
+    vi.resetModules();
+    const { mirror: successor } = await import('../../src/mirror/sync.js');
+    const { store: successorStore } = await import('../../src/mirror/store.js');
+    const prefix = replacement.subarray(0, 64);
+    const written = Promise.withResolvers<string>();
+    const watcher = watch(directory, (_event, name) => {
+      if (!name?.endsWith('.part')) return;
+      const path = join(directory, name);
+      stat(path).then(
+        ({ size }) => {
+          if (size === prefix.length) written.resolve(path);
+        },
+        (error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') written.reject(error);
+        },
+      );
+    });
+    watcher.once('error', written.reject);
+    let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+    fetch
+      .mockResolvedValueOnce(manifest(replacement, replacementTime))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              body = stream;
+              stream.enqueue(prefix);
+            },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(manifest(replacement, replacementTime));
+    const second = successor.runSync({ mode: 'init' });
+    try {
+      const path = await Promise.race([
+        written.promise,
+        second.then(() => {
+          throw new Error('Expected a paused transfer');
+        }),
+      ]);
+      pending.resolve(archiveResponse(replacement));
+      await expired;
+      expect(await readFile(path)).toEqual(prefix);
+    } finally {
+      pending.resolve(archiveResponse(replacement));
+      watcher.close();
+      body?.enqueue(replacement.subarray(prefix.length));
+      body?.close();
+      await second;
+      await successorStore.close();
+    }
+    expect((await snapshot('Erstatning')).hits).toEqual(['lov/2020-01-15-1']);
+    serveBuild(replacement, replacementTime);
+    await mirror.runSync({ mode: 'refresh' });
+    expect((await readdir(directory)).filter((name) => name.endsWith('.part'))).toEqual([]);
+  });
+
+  it('reclaims an obsolete partial on the next manifest check and leaves other files alone', async () => {
+    await bootstrap();
+    fetch
+      .mockResolvedValueOnce(manifest(replacement, replacementTime))
+      .mockResolvedValueOnce(archiveResponse(replacement))
+      .mockResolvedValueOnce(manifest(replacement, changedTime));
+    await expect(mirror.runSync({ mode: 'refresh' })).rejects.toThrow('manifest_build_changed');
+    expect((await readdir(directory)).filter((name) => name.endsWith('.part'))).toHaveLength(1);
+    const unrelated = join(directory, 'operator-notes.tar.bz2.part');
+    await writeFile(unrelated, 'keep');
+    serveBuild(replacement, changedTime);
+    await mirror.runSync({ mode: 'refresh' });
+    expect((await readdir(directory)).filter((name) => name.endsWith('.part'))).toEqual([
+      'operator-notes.tar.bz2.part',
+    ]);
+    expect(await readFile(unrelated, 'utf8')).toBe('keep');
+    expect((await snapshot('Erstatning')).hits).toEqual(['lov/2020-01-15-1']);
+  });
+
   it.each(['valid', 'invalid', 'unsatisfiable'] as const)(
     'recovers an interrupted archive download after a range response classified as %s',
     async (range) => {
       const controller = new AbortController();
       const prefix = replacement.subarray(0, 64);
-      const { downloadPath } = await import('../../src/mirror/source.js');
-      const path = downloadPath({
-        family: 'laws',
-        filename,
-        lastModified: replacementTime,
-        sizeBytes: replacement.length,
-      });
       fetch.mockResolvedValueOnce(manifest(replacement, replacementTime)).mockResolvedValueOnce(
         new Response(
           new ReadableStream<Uint8Array>({
@@ -217,8 +300,8 @@ describe('mirror sync worker', () => {
         ),
       );
       const watcher = watch(directory, (_event, name) => {
-        if (name && join(directory, name) === path) {
-          stat(path).then(
+        if (name?.endsWith('.part')) {
+          stat(join(directory, name)).then(
             ({ size }) => {
               if (size === prefix.length) controller.abort();
             },
@@ -236,7 +319,9 @@ describe('mirror sync worker', () => {
       } finally {
         watcher.close();
       }
-      expect(await readFile(path)).toEqual(prefix);
+      const partials = (await readdir(directory)).filter((name) => name.endsWith('.part'));
+      expect(partials).toHaveLength(1);
+      expect(await readFile(join(directory, partials[0] ?? ''))).toEqual(prefix);
       expect(await mirror.ready()).toBe(false);
 
       const tail = replacement.subarray(prefix.length);
@@ -265,7 +350,7 @@ describe('mirror sync worker', () => {
       expect(ranges).toEqual(range === 'valid' ? ['bytes=64-'] : ['bytes=64-', null]);
       expect(await mirror.ready()).toBe(true);
       expect((await snapshot('Erstatning')).hits).toEqual(['lov/2020-01-15-1']);
-      await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await readdir(directory)).filter((name) => name.endsWith('.part'))).toEqual([]);
     },
   );
 

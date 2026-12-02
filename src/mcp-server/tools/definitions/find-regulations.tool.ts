@@ -1,24 +1,27 @@
 /** @fileoverview Follow direct and delegated authority for regulations. @module tools/find-regulations */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import type { SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import { normalizeAlias, normalizePartLabel } from '../../../domain/identity.js';
 import {
   type DocumentRow,
   documentMetadata,
   documentSummary,
+  kindSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
-  kind,
+  kindFilter,
   optionalText,
+  type Predicate,
   page,
   pageFields,
   paging,
   readOnly,
   status,
+  statusFilter,
+  where,
 } from '../../../search/filters.js';
 import { formatResult, resultContext, resultFields } from '../../../shared/result.js';
 
@@ -63,7 +66,7 @@ export const findRegulations = tool('norlaw_find_regulations', {
     section: optionalText.describe(
       'Restrict to a section cited by the legal-basis edge, such as § 4.',
     ),
-    kinds: z.array(kind).min(1).optional().describe('Regulation kinds to return.'),
+    kinds: z.array(kindSchema).min(1).optional().describe('Regulation kinds to return.'),
     includeLocal: z
       .boolean()
       .default(false)
@@ -120,44 +123,37 @@ export const findRegulations = tool('norlaw_find_regulations', {
       const act = documentSummary(r.document);
       const ref = r.document.work_key;
       const section = i.section ? normalizePartLabel(i.section) : undefined;
-      const direct = 'e.target_ref_id=?' + (section ? ' AND e.target_section=?' : '');
+      const direct = section ? 'e.target_ref_id=? AND e.target_section=?' : 'e.target_ref_id=?';
       const edgeArgs = section ? [ref, section] : [ref];
       const cte = `WITH authority AS (
  SELECT e.doc_id,'direct' AS type,e.target_section AS section,NULL AS delegationRefId,NULL AS delegationRecordId,e.url AS url,NULL AS viaUrl FROM basis_edges e WHERE ${direct}
  UNION ALL
  SELECT v.doc_id,'via_delegation',e.target_section,g.ref_id,g.record_id,e.url,v.url FROM basis_edges e JOIN active_documents g ON g.id=e.doc_id AND g.kind='delegation_decision' JOIN basis_edges v ON v.target_ref_id=g.work_key AND v.doc_id<>g.id WHERE ${direct})`;
-      const params: SqlValue[] = [...edgeArgs, ...edgeArgs];
-      const clauses = [
-        i.includeLocal
-          ? "(d.edition='consolidated' OR d.kind='local_regulation')"
-          : "d.edition='consolidated'",
-      ];
-      if (i.kinds) {
-        clauses.push('d.kind IN (SELECT value FROM json_each(?))');
-        params.push(JSON.stringify(i.kinds));
-      }
+      const predicate: Predicate = {
+        clauses: [
+          'd.id IN (SELECT doc_id FROM authority)',
+          i.includeLocal
+            ? "(d.edition='consolidated' OR d.kind='local_regulation')"
+            : "d.edition='consolidated'",
+        ],
+        params: [...edgeArgs, ...edgeArgs],
+      };
+      kindFilter(predicate, i.kinds);
       if (i.status === 'current')
-        clauses.push("(d.status IN ('in_force','partly_pending') OR d.kind='local_regulation')");
-      else if (i.status !== 'any') {
-        clauses.push('d.status=?');
-        params.push(i.status);
-      }
-      if (i.ministry) {
-        clauses.push('d.ministry_key=?');
-        params.push(normalizeAlias(i.ministry));
-      }
-      const from =
-        ' FROM active_documents d WHERE d.id IN (SELECT doc_id FROM authority) AND ' +
-        clauses.join(' AND ');
+        where(
+          predicate,
+          "(d.status IN ('in_force','partly_pending') OR d.kind='local_regulation')",
+        );
+      else statusFilter(predicate, i.status);
+      if (i.ministry) where(predicate, 'd.ministry_key=?', normalizeAlias(i.ministry));
+      const { clauses, params } = predicate;
+      const from = ` FROM active_documents d WHERE ${clauses.join(' AND ')}`;
       const total =
-        db.prepare<{ n: number }>(cte + ' SELECT count(*) AS n' + from).get(...params)?.n ?? 0;
+        db.prepare<{ n: number }>(`${cte} SELECT count(*) AS n${from}`).get(...params)?.n ?? 0;
       const p = page(total, i.limit, i.offset, 500);
       const rows = db
         .prepare<DocumentRow>(
-          cte +
-            ' SELECT d.*' +
-            from +
-            ' ORDER BY d.promulgation_date DESC,d.ref_id,d.record_id LIMIT ? OFFSET ?',
+          `${cte} SELECT d.*${from} ORDER BY d.promulgation_date DESC,d.ref_id,d.record_id LIMIT ? OFFSET ?`,
         )
         .all(...params, p.limit, i.offset);
       type Edge = {
@@ -171,8 +167,7 @@ export const findRegulations = tool('norlaw_find_regulations', {
       };
       const edges = db
         .prepare<Edge>(
-          cte +
-            ' SELECT DISTINCT * FROM authority WHERE doc_id IN (SELECT value FROM json_each(?)) ORDER BY doc_id,type,delegationRecordId,section,url,viaUrl',
+          `${cte} SELECT DISTINCT * FROM authority WHERE doc_id IN (SELECT value FROM json_each(?)) ORDER BY doc_id,type,delegationRecordId,section,url,viaUrl`,
         )
         .all(...edgeArgs, ...edgeArgs, JSON.stringify(rows.map((d) => d.id)));
       const paths = new Map<number, z.infer<typeof pathSchema>[]>();

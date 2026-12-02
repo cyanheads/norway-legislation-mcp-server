@@ -318,8 +318,19 @@ describe('with active source packages', () => {
     expect(second).toMatchObject({
       total: 3,
       nextOffset: 2,
-      groups: [{ hits: [{ position: 2 }] }],
+      groups: [{ hits: [{ position: 2, snippet: expect.stringMatching(/⟦[Ss]kjærgård⟧/) }] }],
     });
+    const third = searchText.output.parse(
+      success(await runToolContract(searchText, { ...query, offset: 2 })),
+    );
+    const wholePage = searchText.output.parse(
+      success(await runToolContract(searchText, { ...query, limit: 3 })),
+    );
+    const orderedHits = (page: typeof wholePage) =>
+      page.groups.flatMap(({ document, hits }) => hits.map((hit) => ({ document, hit })));
+    expect([...orderedHits(first), ...orderedHits(second), ...orderedHits(third)]).toEqual(
+      orderedHits(wholePage).sort((a, b) => a.hit.position - b.hit.position),
+    );
     const group = first.groups[0];
     const hit = group?.hits[0];
     if (!group || !hit) throw new Error('Expected a matching FTS hit');
@@ -334,14 +345,25 @@ describe('with active source packages', () => {
     ).toMatchObject({
       provisions: [{ outcome: 'found', part: { markdown: expect.stringMatching(/skjærgård/i) } }],
     });
-    expect(
-      success(await runToolContract(searchText, { ...query, limit: 201, offset: 3 })),
-    ).toMatchObject({
-      total: 3,
-      limit: 200,
-      requestedLimit: 201,
-      groups: [],
-    });
+    const db = await store.raw();
+    const prepare = vi.spyOn(db, 'prepare');
+    try {
+      expect(
+        success(await runToolContract(searchText, { ...query, limit: 201, offset: 4 })),
+      ).toMatchObject({
+        total: 3,
+        offset: 4,
+        limit: 200,
+        requestedLimit: 201,
+        groups: [],
+      });
+      const searchStatements = prepare.mock.calls
+        .map(([sql]) => sql)
+        .filter((sql) => sql.includes('search_fts'));
+      expect(searchStatements).toEqual([expect.stringContaining('SELECT COUNT(*)')]);
+    } finally {
+      prepare.mockRestore();
+    }
     expect(
       success(await runToolContract(searchText, { ...query, documents: ['Fraværende prøvelov'] })),
     ).toMatchObject({

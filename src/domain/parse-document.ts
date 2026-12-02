@@ -36,6 +36,10 @@ const kinds = new Map<string, DocumentKind>([
   ['LTII', 'local_regulation'],
 ]);
 
+const amendingTitle =
+  /^(?:endrings(?:lov|forskrift|vedtak|instruks)\b|(?:lov|forskrift|vedtak|instruks) om (?:endring(?:er|ar)? (?:i |av (?:lov|forskrift|vedtak|instruks)\b)|opphev(?:else|ing) av ))/iu;
+const writtenStandardSuffix = /\s+\((?:bokmål|nynorsk)\)$/iu;
+
 /** Identifies a mandatory source record violation so the importer can retain the previous build. */
 export class DocumentParseError extends Error {
   readonly code = 'invalid_document';
@@ -186,6 +190,10 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
   if (shortTitle) aliases.push({ value: shortTitle, kind: 'short_title' });
   if (rawShortTitle && rawShortTitle !== shortTitle)
     aliases.push({ value: rawShortTitle, kind: 'short_title' });
+  for (const alias of [...aliases]) {
+    const unqualified = alias.value.replace(writtenStandardSuffix, '');
+    if (unqualified !== alias.value) aliases.push({ ...alias, value: unqualified });
+  }
   if (abbreviation) aliases.push({ value: abbreviation, kind: 'abbreviation' });
   const celex = [
     ...new Set(
@@ -257,10 +265,7 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
     basis,
     amendments: [...changes, ...amendments],
     gazetteNotes,
-    amending:
-      changes.length > 0 ||
-      amendments.some((entry) => entry.type === 'structured_target') ||
-      /^(?:lov|forskrift|vedtak) om (?:endring|endringar|oppheving)|^endringslov\b/iu.test(title),
+    amending: amendingTitle.test(title),
     withdrawn: gazetteNotes.some((note) => note.subtype.toLowerCase() === 'utgått'),
     ...(language && { language }),
     ...(shortTitle && { shortTitle }),

@@ -15,20 +15,31 @@
     "mcp",
     "mcp-server",
     "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads",
     "norway",
     "legislation",
     "regulations",
-    "citations"
+    "citations",
+    "lovdata"
   ],
+  "userConfig": {
+    "norlaw_mirror_dir": {
+      "type": "string",
+      "title": "Mirror directory",
+      "description": "Absolute path to a writable local directory for the legislation mirror. Leave blank to use the operating system cache directory.",
+      "default": ""
+    }
+  },
   "mcpServers": {
     "norway-legislation-mcp-server": {
       "command": "npx",
-      "args": [
-        "-y",
-        "@cyanheads/norway-legislation-mcp-server"
-      ],
+      "args": ["-y", "@cyanheads/norway-legislation-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "NORLAW_MIRROR_DIR": "${user_config.norlaw_mirror_dir}"
       }
     }
   }
