@@ -1,0 +1,277 @@
+/** @fileoverview Combine source-linked amendment evidence without inferring changes from legislative prose. @module tools/list-amendments */
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import type { AmendmentEvidence, ParsedDocument } from '../../../domain/document.js';
+import { normalizePartLabel } from '../../../domain/identity.js';
+import { documentSummary, summarySchema } from '../../../lookup/document-row.js';
+import { resolveDocument } from '../../../lookup/resolve-document.js';
+import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
+import {
+  dateRange,
+  optionalText,
+  page,
+  pageFields,
+  paging,
+  readOnly,
+} from '../../../search/filters.js';
+import { formatResult, resultContext, resultFields } from '../../../shared/result.js';
+
+const commencement = z.object({
+  raw: z.string().optional().describe('Raw commencement wording.'),
+  dates: z.array(z.string()).describe('Parsed commencement dates.'),
+  flags: z.array(z.string()).describe('Recognized pending flags.'),
+  qualifiers: z.array(z.string()).describe('Source qualifiers.'),
+  ranges: z
+    .array(
+      z
+        .object({ from: z.string().describe('First date.'), to: z.string().describe('Last date.') })
+        .describe('One date range stated in the source.'),
+    )
+    .describe('Authored date ranges.'),
+});
+const endpoint = z.object({
+  refId: z.string().describe('Instrument targeted by this endpoint.'),
+  section: z.string().optional().describe('Target section.'),
+  partPath: z.string().optional().describe('Full published target path within the instrument.'),
+});
+const proof = z
+  .object({
+    source: z.enum(['note', 'announcement_header', 'structured_target']).describe('Evidence type.'),
+    recordId: z.string().describe('Provenance record ID.'),
+    url: z.string().describe('URL of the source record or part.'),
+    section: z.string().optional().describe('Affected section.'),
+    partPath: z.string().optional().describe('Fine-grained target address.'),
+    move: z
+      .object({
+        from: endpoint.describe('Published origin of the move.'),
+        to: endpoint.describe('Published destination of the move.'),
+      })
+      .optional()
+      .describe('Paired addresses of one structured move.'),
+    action: z.string().optional().describe('Structured source action.'),
+    wording: z.string().describe('Text or link carrying the evidence.'),
+    commencement: commencement.optional().describe('Source-specific commencement evidence.'),
+  })
+  .describe('One source-linked item of amendment evidence.');
+const version = z
+  .object({
+    recordId: z.string().describe('Source record ID.'),
+    edition: z.string().describe('Source edition.'),
+    title: z.string().describe('Published title.'),
+    shortTitle: z.string().optional().describe('Published short title.'),
+    journalNumber: z.string().optional().describe('Announcement number.'),
+    promulgationDate: z.string().optional().describe('Promulgation date.'),
+    commencement: commencement.describe('Raw and parsed commencement.'),
+    status: z.string().describe('Source-specific commencement status.'),
+    withdrawn: z.boolean().describe('Source carries a withdrawal.'),
+    gazetteNotes: z
+      .array(
+        z
+          .object({
+            subtype: z.string().describe('Note type.'),
+            markdown: z.string().describe('Source note.'),
+          })
+          .describe('One published gazette correction or withdrawal note.'),
+      )
+      .describe('Corrections and withdrawals.'),
+  })
+  .describe('A published version of the amending instrument.');
+const row = z
+  .object({
+    amendingRefId: z.string().describe('Amending instrument reference.'),
+    title: z
+      .string()
+      .optional()
+      .describe('Title of the preferred announcement or consolidated record.'),
+    promulgationDate: z.string().optional().describe('Promulgation date when known.'),
+    status: z
+      .enum(['in_force', 'pending', 'partly_pending', 'withdrawn', 'unknown'])
+      .describe('Status derived from the available commencement and withdrawal evidence.'),
+    effectiveDates: z.array(z.string()).describe('Distinct dates found in commencement evidence.'),
+    sources: z.array(z.string()).describe('Evidence channels.'),
+    records: z.array(version).describe('Distinct amending record identities and source fields.'),
+    evidence: z
+      .array(proof)
+      .describe('Notes, header links, and structured changes with provenance.'),
+  })
+  .describe('One amending instrument with its published records and linked evidence.');
+export const listAmendments = tool('norlaw_list_amendments', {
+  title: 'Trace legislative amendments',
+  annotations: readOnly,
+  description:
+    'Trace amendments to a law, regulation or section using linked change notes, gazette announcement headers and structured change targets. Each amending instrument retains its evidence and any withdrawal or correction.',
+  input: z.strictObject({
+    ...paging,
+    limit: paging.limit.describe('Amending instruments per page, capped at 500. Defaults to 25.'),
+    document: z.string().trim().min(1).describe('Document citation or exact record ID.'),
+    section: optionalText.describe('Limit to changes explicitly linked to this section.'),
+    promulgation: dateRange.optional().describe('Promulgation date range.'),
+    inForce: dateRange.optional().describe('Effective date range.'),
+    includePending: z.boolean().default(true).describe('Include pending-only amendments.'),
+    includeWithdrawn: z.boolean().default(false).describe('Include fully withdrawn amendments.'),
+  }),
+  output: z.object({
+    ...resultFields,
+    ...pageFields,
+    document: summarySchema.optional().describe('Affected source document.'),
+    candidates: z.array(summarySchema).describe('Candidates for an unresolved document.'),
+    items: z.array(row).describe('Amendments in descending date order.'),
+    scope: z.string().describe('History and part-level coverage.'),
+  }),
+  enrichment: {
+    notice: z
+      .string()
+      .optional()
+      .describe('Guidance when the affected document cannot be resolved.'),
+  },
+  handler(i, ctx) {
+    return withMirrorSnapshot((db, freshness) => {
+      const context = resultContext(freshness);
+      const scope =
+        'Gazette announcement headers begin in 2001. Section filtering uses linked notes and explicit targets. Structured part-level targets occur in some recent laws, particularly from 2023 onward.';
+      const r = resolveDocument(db, i.document, { crossEdition: true });
+      if (!r.found) {
+        ctx.enrich.notice(r.notice);
+        return {
+          ...context,
+          ...page(0, i.limit, i.offset, 500),
+          items: [],
+          scope,
+          candidates: r.candidates.map(documentSummary),
+        };
+      }
+      type EvidenceRow = { data: string; record_id: string; url: string; last_modified: string };
+      const section = i.section && normalizePartLabel(i.section);
+      const sql =
+        "SELECT e.data,d.record_id,d.last_modified,coalesce(json_extract(p.data,'$.url'),json_extract(d.metadata,'$.url')) AS url FROM amendment_evidence e JOIN active_documents d ON d.id=e.doc_id LEFT JOIN parts p ON p.id=e.part_id WHERE e.affected_ref_id=?" +
+        (section !== undefined
+          ? " AND (e.section_key=? OR (json_extract(e.data,'$.move.to.refId')=e.affected_ref_id AND json_extract(e.data,'$.move.to.section')=?))"
+          : '') +
+        ' ORDER BY d.record_id,e.position,e.id';
+      const entries = db
+        .prepare<EvidenceRow>(sql)
+        .all(r.document.work_key, ...(section !== undefined ? [section, section] : []));
+      type Item = z.infer<typeof row>;
+      const grouped = new Map<string, Item>();
+      const sourceDays = new Map<string, string>();
+      for (const e of entries) {
+        const v: AmendmentEvidence = JSON.parse(e.data);
+        const id = v.amendingRefId;
+        let group = grouped.get(id);
+        if (!group) {
+          group = {
+            amendingRefId: id,
+            status: 'unknown',
+            effectiveDates: [],
+            sources: [],
+            records: [],
+            evidence: [],
+          };
+          grouped.set(id, group);
+        }
+        if (!group.sources.includes(v.type)) group.sources.push(v.type);
+        group.evidence.push({
+          source: v.type,
+          recordId: e.record_id,
+          url: e.url,
+          section: v.section,
+          partPath: v.partPath,
+          move: v.move,
+          action: v.action,
+          wording: v.raw,
+          commencement: v.commencement,
+        });
+        sourceDays.set(id, e.last_modified.slice(0, 10));
+      }
+      type Header = Pick<
+        ParsedDocument,
+        | 'recordId'
+        | 'edition'
+        | 'title'
+        | 'shortTitle'
+        | 'journalNumber'
+        | 'promulgationDate'
+        | 'commencement'
+        | 'status'
+        | 'withdrawn'
+        | 'gazetteNotes'
+      >;
+      const records = db
+        .prepare<{ work_key: string; metadata: string }>(
+          'SELECT work_key,metadata FROM active_documents WHERE work_key IN (SELECT value FROM json_each(?)) ORDER BY edition DESC,record_id',
+        )
+        .all(JSON.stringify([...grouped.keys()]));
+      for (const rec of records) {
+        const m: Header = JSON.parse(rec.metadata);
+        const g = grouped.get(rec.work_key);
+        if (g)
+          g.records.push({
+            recordId: m.recordId,
+            edition: m.edition,
+            title: m.title,
+            shortTitle: m.shortTitle,
+            journalNumber: m.journalNumber,
+            promulgationDate: m.promulgationDate,
+            commencement: m.commencement,
+            status: m.status,
+            withdrawn: m.withdrawn,
+            gazetteNotes: m.gazetteNotes,
+          });
+      }
+      const inRange = (v: string | undefined, range: z.infer<typeof dateRange>) =>
+        v !== undefined && (!range.from || v >= range.from) && (!range.to || v <= range.to);
+      const items: Item[] = [];
+      for (const g of grouped.values()) {
+        const pref = g.records.find((v) => !v.withdrawn) ?? g.records[0];
+        g.title = pref?.title;
+        g.promulgationDate = pref?.promulgationDate;
+        const operative = g.records.filter((v) => !v.withdrawn);
+        const noteDates = g.evidence.flatMap((v) => v.commencement?.dates ?? []);
+        const dates = noteDates.length ? noteDates : operative.flatMap((v) => v.commencement.dates);
+        g.effectiveDates = [...new Set(dates)].sort();
+        const day = sourceDays.get(g.amendingRefId) ?? '';
+        const past =
+          noteDates.some((v) => v <= day) ||
+          operative.some((v) => v.status === 'in_force' || v.status === 'partly_pending');
+        const pending =
+          noteDates.some((v) => v > day) ||
+          operative.some((v) => v.status === 'not_in_force' || v.status === 'partly_pending') ||
+          g.evidence.some((v) => v.commencement?.flags.length);
+        g.status =
+          g.records.length && !operative.length
+            ? 'withdrawn'
+            : past
+              ? pending
+                ? 'partly_pending'
+                : 'in_force'
+              : pending
+                ? 'pending'
+                : 'unknown';
+        if (
+          (g.status === 'withdrawn' && !i.includeWithdrawn) ||
+          (g.status === 'pending' && !i.includePending)
+        )
+          continue;
+        if (i.promulgation && !inRange(g.promulgationDate, i.promulgation)) continue;
+        const range = i.inForce;
+        if (range && !g.effectiveDates.some((v) => inRange(v, range))) continue;
+        items.push(g);
+      }
+      const sortDate = (g: Item) =>
+        g.promulgationDate ?? g.amendingRefId.split('/')[1]?.slice(0, 10) ?? '';
+      items.sort(
+        (a, b) =>
+          sortDate(b).localeCompare(sortDate(a)) || a.amendingRefId.localeCompare(b.amendingRefId),
+      );
+      const p = page(items.length, i.limit, i.offset, 500);
+      return {
+        ...context,
+        ...p,
+        scope,
+        document: documentSummary(r.document),
+        candidates: [],
+        items: items.slice(i.offset, i.offset + p.limit),
+      };
+    });
+  },
+  format: formatResult,
+});

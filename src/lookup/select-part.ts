@@ -1,0 +1,287 @@
+/** @fileoverview Select and cite specific nodes in a published document tree. @module lookup/select-part */
+
+import type { z } from '@cyanheads/mcp-ts-core';
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+import type { DocumentPart, PartLocator, PartStep } from '../domain/document.js';
+import { normalizePartLabel } from '../domain/identity.js';
+import { type DocumentRow, documentMetadata, sourceBuild } from './document-row.js';
+import { parsePartLocator } from './parse-part-locator.js';
+import type {
+  exactSelectorSchema,
+  partTextSchema,
+  sourcePartLocatorSchema,
+} from './part-schema.js';
+
+export type ExactSelector = z.infer<typeof exactSelectorSchema>;
+type SourcePartLocator = z.infer<typeof sourcePartLocatorSchema>;
+
+interface PartRow {
+  data: string;
+  id: number;
+  parent_id: number | null;
+  size_bytes: number;
+}
+
+export type Part = Omit<DocumentPart, 'markdown' | 'text'> & {
+  id: number;
+  parentId: number | null;
+  sizeBytes: number;
+};
+
+export type PartSelection =
+  | { kind: 'found'; part: Part; future: Part[] }
+  | { kind: 'ambiguous'; candidates: Part[] }
+  | { kind: 'unverified_address'; part: Part }
+  | { kind: 'not_found' | 'source_build_changed' };
+
+function equal<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+function sameTail(a: PartStep[], b: PartStep[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (step, i) =>
+        step.kind === b[i]?.kind &&
+        String(step.value).toLowerCase() === String(b[i]?.value).toLowerCase(),
+    )
+  );
+}
+
+function groupKey(label: string): string {
+  const normalized = normalizePartLabel(label).replace(/^§/, '');
+  const match = /^(kap|del|vedlegg)([IVXLCDM]+|\d+)$/.exec(normalized);
+  if (!match?.[2]) return normalized;
+  const roman = new Map([
+    ['I', 1],
+    ['V', 5],
+    ['X', 10],
+    ['L', 50],
+    ['C', 100],
+    ['D', 500],
+    ['M', 1000],
+  ]);
+  let largest = 0;
+  let sum = 0;
+  for (const letter of [...match[2]].reverse()) {
+    const value = roman.get(letter);
+    if (!value) return match[1] + String(Number(match[2]));
+    sum += value < largest ? -value : value;
+    largest = Math.max(value, largest);
+  }
+  return match[1] + String(sum);
+}
+
+/** True when path names the same source node or one of its descendants. */
+export function withinPath(path: number[], parent: number[]): boolean {
+  return path.length >= parent.length && parent.every((step, i) => step === path[i]);
+}
+
+/** Load ordered part descriptions, leaving the potentially large text in SQLite until selected. */
+export function documentParts(db: SqliteHandle, doc: DocumentRow): Part[] {
+  return db
+    .prepare<PartRow>(
+      'SELECT id, parent_id, data, size_bytes FROM parts WHERE doc_id = ? ORDER BY position',
+    )
+    .all(doc.id)
+    .map((row) => {
+      const data: Omit<DocumentPart, 'markdown' | 'text'> = JSON.parse(row.data);
+      return { ...data, id: row.id, parentId: row.parent_id, sizeBytes: row.size_bytes };
+    });
+}
+
+function matchesLabel(part: Part, label: string): boolean {
+  if (!part.labelKey && !part.label) return false;
+  const key = groupKey(part.labelKey ?? part.label ?? '');
+  if (key === label) return true;
+  return /^a\d/.test(label) && key.split('/').at(-1) === label;
+}
+
+/** Resolve a source XPath equivalent or a legal label plus explicit subdivision path. */
+export function selectPart(
+  parts: Part[],
+  doc: DocumentRow,
+  selector: ExactSelector,
+): PartSelection {
+  if (typeof selector !== 'string' && 'sourcePath' in selector) {
+    if (!sameBuild(doc, selector.build)) return { kind: 'source_build_changed' };
+    const part = parts.find((node) => equal(node.sourcePath, selector.sourcePath));
+    return part ? { kind: 'found', part, future: [] } : { kind: 'not_found' };
+  }
+  const query = typeof selector === 'string' ? parsePartLocator(selector) : selector;
+  if (!query) {
+    const address = typeof selector === 'string' ? selector.trim() : '';
+    const exact = parts.filter(
+      (part) =>
+        part.absoluteAddress === address || part.elementId === address || part.url === address,
+    );
+    return choosePart(exact);
+  }
+  const label = groupKey(query.label);
+  const path = query.chapterPath?.map(groupKey);
+  const anchors = parts.filter(
+    (part) =>
+      (query.elementId
+        ? (part.elementId === query.elementId || part.absoluteAddress === query.elementId) &&
+          (query.label === query.elementId || matchesLabel(part, label))
+        : (part.kind === 'group' || part.kind === 'provision') && matchesLabel(part, label)) &&
+      (!path || equal(part.chapterPath.map(groupKey), path)),
+  );
+  if (!query.tail?.length) return choosePart(anchors);
+  const tail = query.tail;
+  const descendants = (steps: PartStep[]) =>
+    anchors.flatMap((anchor) =>
+      parts.filter(
+        (part) =>
+          part.sourcePath.length > anchor.sourcePath.length &&
+          withinPath(part.sourcePath, anchor.sourcePath) &&
+          sameTail(part.tail, steps),
+      ),
+    );
+  const exact = descendants(tail);
+  if (exact.length) return choosePart(exact);
+  if (tail.at(-1)?.kind === 'setning') {
+    const parent = choosePart(tail.length === 1 ? anchors : descendants(tail.slice(0, -1)));
+    if (parent.kind === 'found') return { kind: 'unverified_address', part: parent.part };
+    if (parent.kind === 'ambiguous') return parent;
+  }
+  return { kind: 'not_found' };
+}
+
+function sameBuild(doc: DocumentRow, build: SourcePartLocator['build']): boolean {
+  const active = sourceBuild(doc);
+  return (
+    active.filename === build.filename &&
+    active.lastModified === build.lastModified &&
+    active.sizeBytes === build.sizeBytes &&
+    active.builtAt === build.builtAt &&
+    active.parserVersion === build.parserVersion
+  );
+}
+
+function choosePart(parts: Part[]): PartSelection {
+  const addressKeys = new Set(
+    parts.map((part) => JSON.stringify([part.labelKey, part.chapterPath, part.tail])),
+  );
+  if (addressKeys.size > 1) return { kind: 'ambiguous', candidates: parts };
+  const current = parts.filter((part) => part.state === 'current');
+  if (current.length > 1) return { kind: 'ambiguous', candidates: parts };
+  const preferred = current[0] ?? (parts.length === 1 ? parts[0] : undefined);
+  if (!preferred) {
+    return parts.length ? { kind: 'ambiguous', candidates: parts } : { kind: 'not_found' };
+  }
+  const future = parts.filter(
+    (part) =>
+      part.id !== preferred.id &&
+      part.state === 'future' &&
+      groupKey(part.labelKey ?? part.label ?? '') ===
+        groupKey(preferred.labelKey ?? preferred.label ?? '') &&
+      equal(part.chapterPath.map(groupKey), preferred.chapterPath.map(groupKey)),
+  );
+  return { kind: 'found', part: preferred, future };
+}
+
+/** Validate selectors that imply an exact address in addition to an embedded citation. */
+export function checkCitationPart(
+  parts: Part[],
+  doc: DocumentRow,
+  embedded: PartLocator | undefined,
+  selector: ExactSelector,
+): ExactSelector {
+  if (!embedded) return selector;
+  const implied = selectPart(parts, doc, embedded);
+  const direct = selectPart(parts, doc, selector);
+  if (implied.kind === 'found' && direct.kind === 'found') {
+    const same =
+      withinPath(direct.part.sourcePath, implied.part.sourcePath) ||
+      implied.future.some((part) => withinPath(direct.part.sourcePath, part.sourcePath));
+    if (!same)
+      throw validationError(
+        'The supplied part conflicts with the provision embedded in the document citation.',
+      );
+    return selector;
+  }
+  const legal =
+    typeof selector === 'string'
+      ? parsePartLocator(selector)
+      : 'label' in selector
+        ? selector
+        : undefined;
+  if (
+    legal &&
+    implied.kind === 'found' &&
+    implied.part.kind === 'group' &&
+    implied.part.labelKey &&
+    !legal.chapterPath
+  ) {
+    return { ...legal, chapterPath: [...implied.part.chapterPath, implied.part.labelKey] };
+  }
+  if (legal && groupKey(legal.label) === groupKey(embedded.label)) {
+    return { ...embedded, ...legal };
+  }
+  return selector;
+}
+
+/** Create exact locator and citation metadata without inventing a Lovdata fragment. */
+export function citePart(doc: DocumentRow, part: Part, metadata = documentMetadata(doc)) {
+  const documentUrl = metadata.url;
+  const authored = part.url;
+  let url = authored ?? documentUrl;
+  if (!authored && part.elementId) {
+    const source = new URL(documentUrl);
+    source.hash = encodeURIComponent(part.elementId);
+    url = source.href;
+  }
+  const { sourcePath, label, chapterPath, elementId, absoluteAddress, heading, language, state } =
+    part;
+  return {
+    locator: { sourcePath, build: sourceBuild(doc) },
+    ...(label !== undefined && { label }),
+    chapterPath,
+    ...(elementId !== undefined && { elementId }),
+    ...(absoluteAddress !== undefined && { absoluteAddress }),
+    ...(heading !== undefined && { heading }),
+    ...(language !== undefined && { language }),
+    url,
+    state,
+  };
+}
+
+/** Read the full Markdown of a selected node without truncation. */
+export function readMarkdown(db: SqliteHandle, part: Part): string {
+  const row = db
+    .prepare<{ markdown: string }>('SELECT markdown FROM parts WHERE id = ?')
+    .get(part.id);
+  if (!row) throw new Error('Selected source node is missing from its active snapshot.');
+  return row.markdown;
+}
+
+/** Return complete text and source evidence for a selected exact node. */
+export function partText(
+  db: SqliteHandle,
+  doc: DocumentRow,
+  part: Part,
+): z.infer<typeof partTextSchema> {
+  const metadata = documentMetadata(doc);
+  const changeNotes = metadata.amendments.filter(
+    (note) =>
+      note.type === 'note' &&
+      note.sourcePath &&
+      (withinPath(note.sourcePath, part.sourcePath) ||
+        withinPath(part.sourcePath, note.sourcePath)),
+  );
+  return {
+    ...citePart(doc, part, metadata),
+    markdown: readMarkdown(db, part),
+    ...(part.repealDate !== undefined && { repealDate: part.repealDate }),
+    ...(part.commencement !== undefined && { commencement: part.commencement }),
+    links: part.links,
+    changeNotes: changeNotes.map(({ commencement, ...note }) => ({
+      ...note,
+      ...(commencement && { effectDates: commencement.dates }),
+    })),
+    footnotes: part.footnotes ?? [],
+  };
+}

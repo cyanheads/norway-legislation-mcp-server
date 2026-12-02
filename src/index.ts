@@ -1,34 +1,36 @@
 #!/usr/bin/env node
-/**
- * @fileoverview norway-legislation-mcp-server MCP server entry point.
- * @module index
- */
-
+/** @fileoverview MCP entry point for Norway's legislation mirror. @module index */
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { echoPrompt } from './mcp-server/prompts/definitions/echo.prompt.js';
-import { echoResource } from './mcp-server/resources/definitions/echo.resource.js';
-import { echoAppUiResource } from './mcp-server/resources/definitions/echo-app-ui.app-resource.js';
-import { echoTool } from './mcp-server/tools/definitions/echo.tool.js';
-import { echoAppTool } from './mcp-server/tools/definitions/echo-app.app-tool.js';
+import { findRegulations } from './mcp-server/tools/definitions/find-regulations.tool.js';
+import { getDocument } from './mcp-server/tools/definitions/get-document.tool.js';
+import { getProvision } from './mcp-server/tools/definitions/get-provision.tool.js';
+import { listAmendments } from './mcp-server/tools/definitions/list-amendments.tool.js';
+import { listReference } from './mcp-server/tools/definitions/list-reference.tool.js';
+import { lookupCitation } from './mcp-server/tools/definitions/lookup-citation.tool.js';
+import { searchDocuments } from './mcp-server/tools/definitions/search-documents.tool.js';
+import { searchText } from './mcp-server/tools/definitions/search-text.tool.js';
+import { startMirror, stopMirror } from './mirror/legislation-mirror.js';
+import { attribution } from './shared/result.js';
 
 await createApp({
   name: 'norway-legislation-mcp-server',
   title: 'norway-legislation-mcp-server',
-  tools: [echoTool, echoAppTool],
-  resources: [echoResource, echoAppUiResource],
-  prompts: [echoPrompt],
-  // Server-level orientation forwarded to the model on every initialize: two to three
-  // cohesive sentences in one string literal, written for the calling agent (which tool
-  // opens a workflow, what chains into what). Operator configuration stays in the README.
-  // instructions: 'Resolve a name to an id with example_search, then pass that id to example_get for the full record. Results are paged; follow nextOffset until it is absent.',
-
-  // Session posture in code rather than in a Dockerfile. MCP_SESSION_MODE still
-  // wins when it is set. Add `require: 'stateful'` — `{ default: 'stateful',
-  // require: 'stateful' }` — when a tool asks the caller for input mid-handler,
-  // so a stateless deployment fails at startup instead of losing that tool.
-  // sessionMode: 'stateless',
-
-  // Release what setup() allocated: a watcher, a socket, a timer the framework
-  // cannot see. Runs after the transport stops and before the logger closes.
-  // teardown(core) { core.logger.info('bye', { requestId: 'shutdown', timestamp: new Date().toISOString() }); },
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
+  tools: [
+    getProvision,
+    getDocument,
+    searchDocuments,
+    searchText,
+    findRegulations,
+    listAmendments,
+    lookupCitation,
+    listReference,
+  ],
+  instructions: `Resolve Norwegian citations with norlaw_lookup_citation, then use the returned record ID and locator to read the published text. Consolidated law and gazette announcements have distinct editions and commencement evidence. Check norlaw_list_reference with topic freshness while the local mirror builds. ${attribution.credit}. Source: ${attribution.source}. Licence: ${attribution.license}. ${attribution.modifications}`,
+  setup() {
+    startMirror();
+  },
+  teardown() {
+    return stopMirror();
+  },
 });

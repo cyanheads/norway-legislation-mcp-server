@@ -1,0 +1,481 @@
+/** @fileoverview Offline tool contracts against a populated Lovdata mirror. @module tests/tools/mirror-contract.test */
+
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const directory = await mkdtemp(join(tmpdir(), 'norlaw-tool-contract-'));
+vi.stubEnv('NORLAW_MIRROR_DIR', directory);
+const [
+  { store },
+  { act, amendment, regulation, largeParagraph, seedMirror },
+  { getDocument },
+  { getProvision },
+  { lookupCitation },
+  { searchDocuments },
+  { searchText },
+  { findRegulations },
+  { listAmendments },
+  { listReference },
+] = await Promise.all([
+  import('@/mirror/store.js'),
+  import('./mirror-fixture.js'),
+  import('@/mcp-server/tools/definitions/get-document.tool.js'),
+  import('@/mcp-server/tools/definitions/get-provision.tool.js'),
+  import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
+  import('@/mcp-server/tools/definitions/search-documents.tool.js'),
+  import('@/mcp-server/tools/definitions/search-text.tool.js'),
+  import('@/mcp-server/tools/definitions/find-regulations.tool.js'),
+  import('@/mcp-server/tools/definitions/list-amendments.tool.js'),
+  import('@/mcp-server/tools/definitions/list-reference.tool.js'),
+]);
+
+afterAll(async () => {
+  await store.close();
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true, force: true });
+});
+
+type Contract = Awaited<ReturnType<typeof runToolContract>>;
+
+function resultText(result: Contract) {
+  return result.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+}
+
+function success(result: Contract) {
+  expect(result.isError, resultText(result)).not.toBe(true);
+  const json = result.content.find((block) => block.type === 'text' && block.text.startsWith('{'));
+  if (json?.type !== 'text') throw new Error('Expected the formatted JSON result');
+  const payload: unknown = JSON.parse(json.text);
+  const structured: { notice?: unknown } = result.structuredContent ?? {};
+  const { notice, ...data } = structured;
+  if (typeof notice === 'string' && result.content.length > 1) {
+    expect(result.content).toContainEqual({
+      type: 'text',
+      text: expect.stringContaining(notice),
+    });
+    expect(payload).toEqual(JSON.parse(JSON.stringify(data)));
+  } else expect(payload).toEqual(JSON.parse(JSON.stringify(structured)));
+  return result.structuredContent;
+}
+
+function invalid(
+  result: Contract,
+  fragment: string | RegExp,
+  code = JsonRpcErrorCode.InvalidParams,
+) {
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code },
+  });
+  expect(resultText(result)).toMatch(fragment);
+}
+
+describe('before the first package is available', () => {
+  it('returns cold freshness and tells readers how to recover', async () => {
+    expect(success(await runToolContract(listReference, { topic: 'freshness' }))).toMatchObject({
+      reference: { entries: [], freshness: { packages: [], worker: 'idle' } },
+      coverage: { builds: [], incomplete: ['laws', 'central', 'gazette1', 'gazette2'] },
+    });
+    for (const miss of await Promise.all([
+      runToolContract(getDocument, { document: act }),
+      runToolContract(getProvision, { document: act, provisions: ['§ 1'] }),
+      runToolContract(lookupCitation, { citations: [act] }),
+    ])) {
+      expect(miss.isError).toBe(true);
+      expect(miss.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: {
+            reason: 'mirror_not_ready',
+            recovery: { hint: expect.stringContaining('freshness') },
+          },
+        },
+      });
+      expect(resultText(miss)).toContain('norlaw_list_reference');
+      expect(resultText(miss)).toContain('freshness');
+    }
+  });
+});
+
+describe('with active source packages', () => {
+  beforeAll(seedMirror);
+
+  it('reads the ordered outline and inclusive sibling range', async () => {
+    const outline = getDocument.output.parse(
+      success(
+        await runToolContract(getDocument, {
+          document: 'Prøvearkivloven',
+          language: '',
+        }),
+      ),
+    );
+    expect(outline).toMatchObject({
+      found: true,
+      document: { refId: act, language: 'nb' },
+      view: 'outline',
+      ministry: 'Testdepartementet',
+    });
+    expect(outline.outline?.find((node) => node.kind === 'group')).toMatchObject({
+      sectionBounds: { first: '§ 1', last: '§ 3' },
+    });
+    expect(outline.outline?.some(({ locator }) => locator.sourcePath.length > 2)).toBe(true);
+
+    const range = getDocument.output.parse(
+      success(
+        await runToolContract(getDocument, {
+          document: act,
+          part: { from: { label: '§ 1' }, to: { label: '§ 2' } },
+        }),
+      ),
+    );
+    expect(range.view).toBe('text');
+    expect(range.markdown).toContain('Andre ledd om skjærgård.');
+    expect(range.markdown).toContain('Prøvearkivet omfatter skjærgård.');
+    expect(range.markdown).not.toContain('Blåbær');
+  });
+
+  it('retrieves an oversized provision from its outline selector and reports stale builds', async () => {
+    const view = getDocument.output.parse(
+      success(await runToolContract(getDocument, { document: act, part: '§ 3' })),
+    );
+    expect(view.view).toBe('outline');
+    expect(view.markdown).toBeUndefined();
+    const document = view.document?.recordId;
+    const locator = view.outline?.find(({ label }) => label === '§ 3')?.locator;
+    if (!document || !locator)
+      throw new Error('Oversized outline must include an exact record and locator');
+    const read = getProvision.output.parse(
+      success(
+        await runToolContract(getProvision, {
+          document,
+          provisions: [
+            locator,
+            {
+              ...locator,
+              build: { ...locator.build, parserVersion: locator.build.parserVersion + 1 },
+            },
+            '§ 99',
+            locator,
+          ],
+        }),
+      ),
+    );
+    expect(read.provisions?.map(({ outcome }) => outcome)).toEqual([
+      'found',
+      'source_build_changed',
+      'not_found',
+      'found',
+    ]);
+    expect(read.provisions?.[0]?.part?.markdown).toContain(largeParagraph.trim());
+    expect(read.provisions?.[1]?.notice).toContain('norlaw_get_document');
+    expect(read.provisions?.[3]).toEqual(read.provisions?.[0]);
+    invalid(
+      await runToolContract(getProvision, { document: act, provisions: [locator] }),
+      'recordId',
+      JsonRpcErrorCode.ValidationError,
+    );
+    invalid(
+      await runToolContract(getProvision, {
+        document: act,
+        provisions: Array<string>(11).fill('§ 1'),
+      }),
+      /10|provisions/,
+    );
+  });
+
+  it('resolves citations independently, including an exact announcement and a missing part', async () => {
+    const citations = [
+      'Prøvearkivloven',
+      `LTI/${amendment}`,
+      `${act} § 99`,
+      'Fraværende prøvelov',
+      `${act} § 1 andre ledd`,
+    ];
+    expect(success(await runToolContract(lookupCitation, { citations }))).toMatchObject({
+      results: [
+        { citation: citations[0], outcome: 'found', document: { refId: act } },
+        {
+          citation: citations[1],
+          outcome: 'found',
+          document: { refId: amendment, edition: 'promulgated' },
+        },
+        { citation: citations[2], outcome: 'found', availability: 'not_found' },
+        {
+          citation: citations[3],
+          outcome: 'not_found',
+          notice: expect.stringContaining('norlaw_search_documents'),
+        },
+        {
+          citation: citations[4],
+          outcome: 'found',
+          availability: 'found',
+          provisionCitation: {
+            locator: { sourcePath: expect.arrayContaining([0]) },
+            chapterPath: ['kap1'],
+          },
+        },
+      ],
+    });
+    invalid(
+      await runToolContract(lookupCitation, { citations: Array<string>(26).fill(act) }),
+      /25|citations/,
+    );
+  });
+
+  it('reads a nested subdivision and keeps a parallel future provision addressable', async () => {
+    const read = getProvision.output.parse(
+      success(
+        await runToolContract(getProvision, {
+          document: act,
+          provisions: [{ label: '§ 1', tail: [{ kind: 'ledd', value: 2 }] }, '§ 2'],
+        }),
+      ),
+    );
+    expect(read.provisions?.[0]).toMatchObject({
+      outcome: 'found',
+      part: { markdown: 'Andre ledd om skjærgård.' },
+    });
+    expect(read.provisions?.[1]).toMatchObject({
+      outcome: 'found',
+      future: [{ state: 'future', markdown: expect.stringContaining('utvides i 2028') }],
+    });
+    const document = read.document?.recordId;
+    const locator = read.provisions?.[1]?.future?.[0]?.locator;
+    if (!document || !locator)
+      throw new Error('Future text must include an exact record and locator');
+    expect(
+      success(await runToolContract(getProvision, { document, provisions: [locator] })),
+    ).toMatchObject({
+      provisions: [{ outcome: 'pending', part: { state: 'future', elementId: 'future-two' } }],
+    });
+  });
+
+  it('preserves every item in maximum-size citation and provision batches', async () => {
+    const citations = Array.from({ length: 25 }, (_, index) =>
+      index % 2 ? `LTI/${amendment}` : act,
+    );
+    const resolved = lookupCitation.output.parse(
+      success(await runToolContract(lookupCitation, { citations })),
+    );
+    expect(resolved.results.map(({ citation }) => citation)).toEqual(citations);
+    expect(resolved.results.every(({ outcome }) => outcome === 'found')).toBe(true);
+
+    const provisions = Array.from({ length: 10 }, (_, index) => (index % 2 ? '§ 2' : '§ 1'));
+    const read = getProvision.output.parse(
+      success(await runToolContract(getProvision, { document: act, provisions })),
+    );
+    expect(read.provisions?.map(({ requested, outcome }) => [requested, outcome])).toEqual(
+      provisions.map((requested) => [requested, 'found']),
+    );
+  });
+
+  it('pages title matches, applies legal-area and place filters, and reports the applied limit', async () => {
+    const query = { query: 'prøvearkiv', sort: 'title' as const, limit: 1 };
+    const first = searchDocuments.output.parse(
+      success(await runToolContract(searchDocuments, query)),
+    );
+    expect(first).toMatchObject({ total: 2, nextOffset: 1, items: [{ refId: regulation }] });
+    expect(success(await runToolContract(searchDocuments, { ...query, offset: 1 }))).toMatchObject({
+      total: 2,
+      offset: 1,
+      items: [{ refId: act }],
+    });
+    expect(
+      success(await runToolContract(searchDocuments, { ...query, limit: 501, offset: 2 })),
+    ).toMatchObject({
+      total: 2,
+      items: [],
+      requestedLimit: 501,
+      limit: 500,
+      offset: 2,
+    });
+    expect(success(await runToolContract(searchDocuments, { legalArea: '14.2' }))).toMatchObject({
+      items: [{ refId: act, legalAreas: [{ code: '14.2', name: 'Arkiv' }] }],
+    });
+    expect(
+      success(
+        await runToolContract(searchDocuments, {
+          kinds: ['local_regulation'],
+          appliesTo: 'prøvevik',
+        }),
+      ),
+    ).toMatchObject({
+      items: [{ statusBasis: 'announcement_commencement', appliesTo: 'Prøvevik kommune' }],
+    });
+  });
+
+  it('pages global FTS hits and reads a matching source selector', async () => {
+    const query = { query: 'skjær*', limit: 1 };
+    const first = searchText.output.parse(success(await runToolContract(searchText, query)));
+    const second = searchText.output.parse(
+      success(await runToolContract(searchText, { ...query, offset: 1 })),
+    );
+    expect(first).toMatchObject({ total: 3, nextOffset: 1 });
+    expect(second).toMatchObject({
+      total: 3,
+      nextOffset: 2,
+      groups: [{ hits: [{ position: 2 }] }],
+    });
+    const group = first.groups[0];
+    const hit = group?.hits[0];
+    if (!group || !hit) throw new Error('Expected a matching FTS hit');
+    expect(hit.snippet).toMatch(/⟦[Ss]kjærgård⟧/);
+    expect(
+      success(
+        await runToolContract(getProvision, {
+          document: group.document.recordId,
+          provisions: [hit.locator],
+        }),
+      ),
+    ).toMatchObject({
+      provisions: [{ outcome: 'found', part: { markdown: expect.stringMatching(/skjærgård/i) } }],
+    });
+    expect(
+      success(await runToolContract(searchText, { ...query, limit: 201, offset: 3 })),
+    ).toMatchObject({
+      total: 3,
+      limit: 200,
+      requestedLimit: 201,
+      groups: [],
+    });
+    expect(
+      success(await runToolContract(searchText, { ...query, documents: ['Fraværende prøvelov'] })),
+    ).toMatchObject({
+      total: 0,
+      groups: [],
+      unresolved: [{ input: 'Fraværende prøvelov', reason: 'not_found' }],
+      notice: expect.any(String),
+    });
+    expect(
+      success(await runToolContract(searchText, { ...query, legalArea: '14.2' })),
+    ).toMatchObject({
+      total: 2,
+      groups: [{ document: { refId: act } }],
+    });
+    const malformed = await runToolContract(searchText, { query: '"skjærgård' });
+    invalid(malformed, 'quoted phrase', JsonRpcErrorCode.ValidationError);
+    expect(malformed.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_fts_query' } },
+    });
+  });
+
+  it('finds direct and delegated authority with both source links', async () => {
+    expect(
+      success(
+        await runToolContract(findRegulations, {
+          document: act,
+          section: '§ 1',
+          kinds: ['central_regulation'],
+          limit: 501,
+        }),
+      ),
+    ).toMatchObject({
+      total: 1,
+      limit: 500,
+      items: [
+        {
+          document: { refId: regulation },
+          paths: [
+            { type: 'direct', section: '§1', url: expect.stringContaining(act) },
+            {
+              type: 'via_delegation',
+              section: '§1',
+              delegationRecordId: expect.stringMatching(/^norlaw:/),
+              viaUrl: expect.stringContaining('/DEL/'),
+            },
+          ],
+        },
+      ],
+    });
+    expect(
+      success(
+        await runToolContract(findRegulations, {
+          document: act,
+          section: '§ 2',
+          includeLocal: true,
+        }),
+      ),
+    ).toMatchObject({ total: 0, items: [] });
+    expect(
+      success(
+        await runToolContract(findRegulations, {
+          document: act,
+          section: '§ 1',
+          includeLocal: true,
+          kinds: ['local_regulation'],
+        }),
+      ),
+    ).toMatchObject({
+      total: 1,
+      items: [{ statusBasis: 'announcement_commencement', appliesTo: 'Prøvevik kommune' }],
+    });
+    expect(
+      success(
+        await runToolContract(findRegulations, {
+          document: act,
+          kinds: ['central_regulation'],
+          offset: 1,
+        }),
+      ),
+    ).toMatchObject({ total: 1, items: [] });
+  });
+
+  it('keeps document and part amendment evidence distinct within one amending act', async () => {
+    expect(
+      success(await runToolContract(listAmendments, { document: act, limit: 501 })),
+    ).toMatchObject({
+      total: 1,
+      limit: 500,
+      items: [
+        {
+          amendingRefId: amendment,
+          effectiveDates: ['2024-05-01'],
+          evidence: [
+            { source: 'announcement_header', wording: expect.stringContaining(act) },
+            { source: 'structured_target', section: '§1', partPath: '§1/ledd/2', action: 'change' },
+          ],
+          records: [{ edition: 'promulgated', journalNumber: '2024-0002' }],
+        },
+      ],
+    });
+    expect(
+      success(await runToolContract(listAmendments, { document: act, section: '§ 1' })),
+    ).toMatchObject({
+      total: 1,
+      items: [{ evidence: [{ source: 'structured_target', partPath: '§1/ledd/2' }] }],
+    });
+    for (const filters of [
+      { section: '§ 2' },
+      { inForce: { from: '2024-05-02' } },
+      { offset: 1 },
+    ]) {
+      expect(
+        success(await runToolContract(listAmendments, { document: act, ...filters })),
+      ).toMatchObject({ items: [] });
+    }
+  });
+
+  it('returns indexed reference vocabulary and published package diagnostics', async () => {
+    expect(success(await runToolContract(listReference, { topic: 'legal_areas' }))).toMatchObject({
+      reference: { entries: [{ key: '14.2', parent: '14', description: 'Arkiv' }] },
+      coverage: { incomplete: [], stale: [] },
+    });
+    expect(success(await runToolContract(listReference, { topic: 'ministries' }))).toMatchObject({
+      reference: { entries: [{ key: 'Testdepartementet' }] },
+    });
+    const fresh = listReference.output.parse(
+      success(await runToolContract(listReference, { topic: 'freshness' })),
+    );
+    expect(fresh.reference.freshness?.packages).toHaveLength(4);
+    expect(fresh.reference.freshness?.packages[0]).toMatchObject({
+      family: 'laws',
+      status: 'ready',
+      advertised: { filename: 'gjeldende-lover.tar.bz2', sizeBytes: 512 },
+      active: { filename: 'gjeldende-lover.tar.bz2', sizeBytes: 512 },
+    });
+  });
+});

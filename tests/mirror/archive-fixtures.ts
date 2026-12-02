@@ -1,0 +1,19 @@
+/** @fileoverview Synthetic bzip2-compressed USTAR archives. @module tests/mirror/archive-fixtures */
+
+/** Two valid laws with provision text Opprinnelig and Foreldet. */
+export const original = Buffer.from(
+  'QlpoOTFBWSZTWR6MqroAAdjfvMyAUAP/hzFdwAB/799gQAAAgABAGAAICEAB/AABgNAAANAAAAAAMBoAABoAAAAABgNAAANAAAAAACqJNCMkxpT1HomGhNDIGg2mkaeDBt9aJiIilQhq0+LJnJ26GDMISJYuLyoop4sHe8H6UKtrMteC9rPN3503KN5Dpay8owS+h9/Lru2HaQ8Es6TexIvNyhDvUHZVPPJbVMVRXFZeTB3WLylaJPEtiPiVVlUrvX3pR3MVLXwNFiZmihKPikh6pR73BDcko2u12ulY3rFrF2rlyVEXOxpWRcmIoudLklktWPumLUqrTFHkazSXvwXOp0KojIuWKuhEfxGJwL0WEoqWouR8EZ6LGSMyKo0kup+UuY3Kmspr7mY1RGTK1Q1NSUkpSzo4ODRsOS1HQbGliS0EtJmNrgiLpM6XtLI5tczklmPM4s5z+1rSl8jQyzsHpszajYcHiUVPPlR7GDE48tGKNTKtXFL9t6IwYKojlYbSwubjoRzmlsdZJYejJH9fVuR0/49WLsci1A/4u5IpwoSA9GVV0A==',
+  'base64',
+);
+
+/** Retains the first law with replacement text Erstatning and omits the second law. */
+export const replacement = Buffer.from(
+  'QlpoOTFBWSZTWcmAGbkAARRfvMyAUAP3hzJdQAB/799gEAAAgABAGAAICDABOYwEko0nlHpT8pqaNpqG1AADCemkMMkaakPUAAAMQABoAEolNNqeUDQAGgDygaAARf+VUQC7IAIWKJqhbquaAgoK/13Yyh8I9GElxtOLcJ5g6VcwhlmGjB+44yWjQIRWVSdwmMvsEIOA0KgV6TKYyBSHMMiuCDkIAThXjQ0gE0aUoUogQzoCPyHFQRfQOuyy5X53wjKzI4tpwPDIXN4rJag/kkEWAiaBZFcScw2fIpNoKywyk9zEeBSLwhUQWReKaixPUVIa/a1xa4znk8ks9gxKTMMzPWGFg9y7CyOYaoaI80YIMrdBC6U2gcDHKaps3oRpfVDjWTOG0ogalOGZQUcacW360oQclo13FJkOccrSud4+gccbV+/HSvP+P+u+VSEHIXckU4UJDJgBm5A=',
+  'base64',
+);
+
+/** A valid first law with text Kladdeinnhold followed by a record without the required header. */
+export const invalid = Buffer.from(
+  'QlpoOTFBWSZTWc7cil4AAUR/nM6AIABQA/+HMF1AAH/v32AAgABAGAAICDABWpqzCUSp5PU8RTPUjamAEZHpBjSbagDTSJkjR6mQDQA00AAAAkkyKantQjR6mINPUyNAGTQBpv8jEZmHQBKEIRddtOU4AfkxFpYgQwDKsubGcIV7rGE1TZ9zaSVbri6xCJfGjB59lybVE90QrbAMdRaC1GUkCO8kBpgZQ4w4NUlQdLrgoQwxsJh2kF8EXjmuxDdmEoTNRRMwwa2EH4FMHhB0IW4KKMLMxZFJQ6IqjtE7HEBXeRZDYDkZtBMeq+TiMZG0oX9MJZCjxoS+FU+jAnLJKZRPSlpRWTJGj0gDl6mcXmiSUUxhiSzEQgSCxVBeltsRsyZiPtQTiwBShVulWG1EcpBah+OMVeSOg4MkFX6INi451XfMwErBmecypgfQDkpZJeWlEa2ZEwmQkTLi9ZyuPhBhz8My/fEuX8b7dGHSCD/F3JFOFCQztyKXgA==',
+  'base64',
+);

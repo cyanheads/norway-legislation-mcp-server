@@ -1,6 +1,6 @@
 # norway-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 06:21:09
+Generated on: 2026-12-02 07:08:38
 
 ```text
 norway-legislation-mcp-server/
@@ -26,6 +26,7 @@ norway-legislation-mcp-server/
 ├── changelog/
 │   └── template.md
 ├── docs/
+│   └── design.md
 ├── framework-skills/
 │   ├── add-app-tool/
 │   │   └── SKILL.md
@@ -134,32 +135,68 @@ norway-legislation-mcp-server/
 │   ├── release-github.ts
 │   └── tree.ts
 ├── src/
+│   ├── domain/
+│   │   ├── change-note.ts
+│   │   ├── commencement.ts
+│   │   ├── document.ts
+│   │   ├── identity.ts
+│   │   ├── parse-document.ts
+│   │   ├── read-parts.ts
+│   │   ├── render-markdown.ts
+│   │   └── source-html.ts
+│   ├── lookup/
+│   │   ├── document-row.ts
+│   │   ├── document-view.ts
+│   │   ├── lookup-input.ts
+│   │   ├── parse-document-citation.ts
+│   │   ├── parse-part-locator.ts
+│   │   ├── part-schema.ts
+│   │   ├── resolve-document.ts
+│   │   └── select-part.ts
 │   ├── mcp-server/
 │   │   ├── prompts/
 │   │   │   └── definitions/
-│   │   │       └── echo.prompt.ts
 │   │   ├── resources/
 │   │   │   └── definitions/
-│   │   │       ├── echo-app-ui.app-resource.ts
-│   │   │       └── echo.resource.ts
 │   │   └── tools/
 │   │       └── definitions/
-│   │           ├── echo-app.app-tool.ts
-│   │           └── echo.tool.ts
+│   │           ├── find-regulations.tool.ts
+│   │           ├── get-document.tool.ts
+│   │           ├── get-provision.tool.ts
+│   │           ├── list-amendments.tool.ts
+│   │           ├── list-reference.tool.ts
+│   │           ├── lookup-citation.tool.ts
+│   │           ├── search-documents.tool.ts
+│   │           └── search-text.tool.ts
+│   ├── mirror/
+│   │   ├── archive.ts
+│   │   ├── legislation-mirror.ts
+│   │   ├── source.ts
+│   │   ├── store.ts
+│   │   ├── sync.ts
+│   │   ├── worker.ts
+│   │   └── write-document.ts
+│   ├── search/
+│   │   ├── filters.ts
+│   │   └── fts-expression.ts
+│   ├── shared/
+│   │   └── result.ts
 │   └── index.ts
 ├── tests/
 │   ├── fuzz/
-│   │   └── echo-tool.fuzz.test.ts
 │   ├── integration/
-│   │   └── echo-contract.int.test.ts
+│   ├── mirror/
+│   │   ├── archive-fixtures.ts
+│   │   ├── central-archive.test.ts
+│   │   ├── source-evidence.test.ts
+│   │   └── sync.test.ts
 │   ├── prompts/
-│   │   └── echo.prompt.test.ts
 │   ├── resources/
-│   │   └── echo.resource.test.ts
 │   ├── smoke/
-│   │   └── definitions.smoke.test.ts
 │   └── tools/
-│       └── echo.tool.test.ts
+│       ├── citation-language.test.ts
+│       ├── mirror-contract.test.ts
+│       └── mirror-fixture.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

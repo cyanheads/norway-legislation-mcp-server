@@ -1,0 +1,161 @@
+/** @fileoverview Shared input filters and stable SQL paging for legislation searches. @module search/filters */
+import { z } from '@cyanheads/mcp-ts-core';
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import type { SqlValue } from '@cyanheads/mcp-ts-core/mirror';
+import type { Family } from '../shared/result.js';
+
+export const kind = z.enum([
+  'law',
+  'central_regulation',
+  'delegation_decision',
+  'instruction',
+  'storting_resolution',
+  'local_regulation',
+]);
+export const edition = z.enum(['consolidated', 'promulgated']);
+export const status = z.enum([
+  'current',
+  'in_force',
+  'partly_pending',
+  'not_in_force',
+  'unknown',
+  'any',
+]);
+export const optionalText = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim() || undefined : value),
+  z.string().optional(),
+);
+export const dateRange = z
+  .strictObject({
+    from: z.iso.date().optional().describe('Inclusive first date.'),
+    to: z.iso.date().optional().describe('Inclusive last date.'),
+  })
+  .refine(
+    (d) => !d.from || !d.to || d.from <= d.to,
+    'The first date must precede or equal the last date.',
+  );
+export const paging = {
+  limit: z
+    .number()
+    .int()
+    .positive()
+    .default(25)
+    .describe('Requested results per page. The response identifies the applied limit.'),
+  offset: z.number().int().nonnegative().default(0).describe('Results to skip in this ordering.'),
+};
+export const pageFields = {
+  total: z.number().describe('Total matches before paging.'),
+  limit: z.number().describe('Applied page size.'),
+  offset: z.number().describe('Number of skipped matches.'),
+  requestedLimit: z.number().describe('Page size requested.'),
+  nextOffset: z.number().optional().describe('Offset of the next page when more matches exist.'),
+};
+export function page(total: number, requestedLimit: number, offset: number, cap: number) {
+  const limit = Math.min(requestedLimit, cap);
+  return {
+    total,
+    requestedLimit,
+    limit,
+    offset,
+    ...(offset + limit < total ? { nextOffset: offset + limit } : {}),
+  };
+}
+export const searchFilters = {
+  kinds: z
+    .array(kind)
+    .min(1)
+    .optional()
+    .describe(
+      'Document kinds to include. Use norlaw_list_reference with topic kinds to check edition compatibility.',
+    ),
+  edition: edition
+    .optional()
+    .describe(
+      'Consolidated text by default. A search restricted to local_regulation defaults to promulgated announcements.',
+    ),
+  status: status
+    .optional()
+    .describe(
+      'Commencement status. Defaults to current (in_force or partly_pending) for consolidations and any for announcements.',
+    ),
+  legalArea: optionalText.describe('Legal area code or full label, chiefly available for laws.'),
+};
+type SearchInput = Partial<{
+  [K in keyof typeof searchFilters]: z.output<(typeof searchFilters)[K]>;
+}>;
+export function effectiveScope(i: SearchInput) {
+  const edition =
+    i.edition ?? (i.kinds?.every((k) => k === 'local_regulation') ? 'promulgated' : 'consolidated');
+  const status = i.status ?? (edition === 'consolidated' ? 'current' : 'any');
+  if (edition === 'promulgated' && status === 'current')
+    throw validationError(
+      'An announcement records commencement but cannot establish current applicability.',
+      {
+        reason: 'incompatible_filters',
+        recovery: {
+          hint: 'Use status any for announcements or edition consolidated for current legislation.',
+        },
+      },
+    );
+  if (
+    i.kinds?.some((k) =>
+      edition === 'consolidated'
+        ? k === 'local_regulation'
+        : !['law', 'central_regulation', 'local_regulation'].includes(k),
+    )
+  )
+    throw validationError('The selected edition does not contain one or more requested kinds.', {
+      reason: 'incompatible_filters',
+      recovery: {
+        hint: 'Use norlaw_list_reference with topic kinds, then choose kinds that share an edition.',
+      },
+    });
+  const families: Family[] =
+    edition === 'consolidated'
+      ? [
+          ...(!i.kinds || i.kinds.includes('law') ? ['laws' as const] : []),
+          ...(!i.kinds || i.kinds.some((k) => k !== 'law') ? ['central' as const] : []),
+        ]
+      : [
+          ...(!i.kinds || i.kinds.some((k) => k !== 'local_regulation')
+            ? ['gazette1' as const]
+            : []),
+          ...(!i.kinds || i.kinds.includes('local_regulation') ? ['gazette2' as const] : []),
+        ];
+  return { edition, status, families };
+}
+export interface Predicate {
+  clauses: string[];
+  params: SqlValue[];
+}
+export function where(p: Predicate, clause: string, ...params: SqlValue[]) {
+  p.clauses.push(clause);
+  p.params.push(...params);
+}
+export function statusFilter(p: Predicate, state: z.infer<typeof status>) {
+  if (state === 'current') where(p, "d.status IN ('in_force','partly_pending')");
+  else if (state !== 'any') where(p, 'd.status=?', state);
+}
+export function baseFilters(
+  i: SearchInput,
+  scope: ReturnType<typeof effectiveScope>,
+  legalKey?: string,
+) {
+  const p: Predicate = { clauses: ['d.edition=?'], params: [scope.edition] };
+  statusFilter(p, scope.status);
+  if (i.kinds) where(p, 'd.kind IN (SELECT value FROM json_each(?))', JSON.stringify(i.kinds));
+  if (legalKey && i.legalArea) {
+    where(
+      p,
+      'd.id IN (SELECT doc_id FROM legal_areas WHERE value IN (?,?))',
+      i.legalArea.toLowerCase(),
+      legalKey,
+    );
+  }
+  return p;
+}
+export const readOnly = {
+  readOnlyHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
+};

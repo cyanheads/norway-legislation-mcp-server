@@ -1,0 +1,235 @@
+/** @fileoverview Exact document and citation resolution within one active mirror snapshot. @module lookup/resolve-document */
+
+import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+import type { DocumentEdition, PartLocator } from '../domain/document.js';
+import type { Freshness } from '../mirror/legislation-mirror.js';
+import type { DocumentRow } from './document-row.js';
+import { type Citation, parseDocumentCitation } from './parse-document-citation.js';
+
+export type DocumentResolution =
+  | {
+      found: true;
+      document: DocumentRow;
+      alternatives: DocumentRow[];
+      provision?: PartLocator | undefined;
+    }
+  | {
+      found: false;
+      reason: 'not_found' | 'ambiguous' | 'language_unavailable' | 'edition_unavailable';
+      candidates: DocumentRow[];
+      notice: string;
+      match?: 'unparsed' | 'unmatched';
+      requiredEdition?: DocumentEdition;
+    };
+
+function findRows(
+  db: SqliteHandle,
+  citation: Exclude<Citation, { type: 'invalid' }>,
+): DocumentRow[] {
+  const predicates = {
+    record: 'record_id = ?',
+    dok: '(dok_id = ? OR (ref_id = ? AND dok_id LIKE ?))',
+    ref: 'ref_id = ? OR work_key = ?',
+    journal: 'journal_number = ?',
+    alias: 'id IN (SELECT doc_id FROM aliases WHERE key = ?)',
+  };
+  const params =
+    citation.type === 'ref'
+      ? [citation.key, citation.key]
+      : citation.type === 'dok'
+        ? [citation.key, citation.refId, `${citation.base.toLowerCase()}/%`]
+        : [citation.key];
+  return db
+    .prepare<DocumentRow>(
+      `SELECT * FROM active_documents WHERE ${predicates[citation.type]} ORDER BY ref_id, record_id`,
+    )
+    .all(...params);
+}
+
+function isCurrent(row: DocumentRow): boolean {
+  return (
+    row.edition === 'consolidated' && (row.status === 'in_force' || row.status === 'partly_pending')
+  );
+}
+
+/** Match exact IDs before aliases, preserving unresolved candidates and edition or language mismatches. */
+export function resolveDocument(
+  db: SqliteHandle,
+  document: string,
+  options?: {
+    edition?: DocumentEdition | undefined;
+    language?: string | undefined;
+    crossEdition?: boolean;
+  },
+): DocumentResolution {
+  const citation = parseDocumentCitation(document);
+  const notFound = (match: 'unparsed' | 'unmatched'): DocumentResolution => ({
+    found: false,
+    reason: 'not_found',
+    candidates: [],
+    match,
+    notice: 'Use norlaw_search_documents with the instrument title or verify the Lovdata citation.',
+  });
+  if (citation.type === 'invalid') return notFound('unparsed');
+  const ambiguous = (candidates: DocumentRow[]): DocumentResolution => ({
+    found: false,
+    reason: 'ambiguous',
+    candidates,
+    notice:
+      'Choose a returned recordId to disambiguate the instrument, edition, and published language.',
+  });
+  const rows = findRows(db, citation);
+  const pinned =
+    'edition' in citation
+      ? citation.edition
+      : citation.type === 'record'
+        ? rows[0]?.edition
+        : undefined;
+  if (pinned && options?.edition && pinned !== options.edition) {
+    return {
+      found: false,
+      reason: 'edition_unavailable',
+      candidates: rows,
+      requiredEdition: pinned,
+      notice: 'Use the edition required by the supplied identity, or choose a counterpart record.',
+    };
+  }
+  const ref =
+    citation.type === 'ref' ? citation.key : citation.type === 'dok' ? citation.refId : undefined;
+  const edition =
+    options?.edition ??
+    pinned ??
+    (options?.crossEdition && !rows.some((row) => row.edition === 'consolidated')
+      ? 'promulgated'
+      : 'consolidated');
+  if (!rows.some((row) => row.edition === edition) && ref && /\/\d{4}-\d{2}-\d{2}$/.test(ref)) {
+    const eitherEdition = options?.crossEdition && !options.edition && !pinned;
+    const candidates = db
+      .prepare<DocumentRow>(
+        'SELECT * FROM active_documents WHERE ref_id LIKE ? AND (? IS NULL OR edition = ?) AND (? IS NULL OR dok_id LIKE ?) ORDER BY edition, ref_id, record_id',
+      )
+      .all(
+        `${ref}-%`,
+        eitherEdition ? null : edition,
+        edition,
+        citation.type === 'dok' ? citation.base : null,
+        citation.type === 'dok' ? `${citation.base.toLowerCase()}/%` : null,
+      );
+    if (candidates.length) return ambiguous(candidates);
+  }
+  if (!rows.length) {
+    if (citation.type === 'dok') {
+      const candidates = findRows(db, { type: 'ref', key: citation.refId });
+      if (candidates.length) {
+        return {
+          found: false,
+          reason: 'edition_unavailable',
+          candidates,
+          notice: 'Choose a returned counterpart record or confirm the explicit Lovdata base.',
+        };
+      }
+    }
+    return notFound('unmatched');
+  }
+  let eligible = rows.filter((row) => row.edition === edition);
+  if (!eligible.length) {
+    return {
+      found: false,
+      reason: 'edition_unavailable',
+      candidates: rows,
+      notice: 'Choose a returned recordId for an available edition.',
+    };
+  }
+  const language = options?.language
+    ? Intl.getCanonicalLocales(options.language)[0]?.toLowerCase()
+    : undefined;
+  if (language) {
+    const matching = eligible.filter((row) => row.language?.toLowerCase() === language);
+    if (!matching.length) {
+      return {
+        found: false,
+        reason: 'language_unavailable',
+        candidates: eligible,
+        notice: 'Choose an available published language or a returned recordId.',
+      };
+    }
+    eligible = matching;
+  }
+  if (citation.type === 'alias') {
+    const current = new Set(eligible.filter(isCurrent).map((row) => row.work_key));
+    if (current.size === 1) eligible = eligible.filter((row) => current.has(row.work_key));
+  }
+  if (
+    !language &&
+    eligible.length > 1 &&
+    eligible.every((row) => row.work_key === 'lov/1814-05-17')
+  ) {
+    const bokmal = eligible.filter((row) => row.language?.toLowerCase() === 'nb');
+    if (bokmal.length === 1) eligible = bokmal;
+  }
+  const row = eligible[0];
+  if (!row) return notFound('unmatched');
+  if (eligible.length > 1) return ambiguous(eligible);
+  const counterparts = db
+    .prepare<DocumentRow>(
+      'SELECT * FROM active_documents WHERE work_key = ? AND id <> ? ORDER BY edition, ref_id, record_id',
+    )
+    .all(row.work_key, row.id);
+  const alternatives = new Map(counterparts.map((item) => [item.id, item]));
+  for (const candidate of rows) {
+    if (candidate.id !== row.id) alternatives.set(candidate.id, candidate);
+  }
+  return {
+    found: true,
+    document: row,
+    alternatives: [...alternatives.values()],
+    provision: citation.provision,
+  };
+}
+
+/** Select the partition families that can contain the requested document spelling. */
+export function citationFamilies(
+  citation: Citation,
+  edition?: DocumentEdition,
+  crossEdition = false,
+): ('laws' | 'central' | 'gazette1' | 'gazette2')[] {
+  if (citation.type === 'record') {
+    const filename = recordFilename(citation.key);
+    if (filename?.startsWith('gjeldende-lover')) return ['laws'];
+    if (filename?.startsWith('gjeldende-sentrale-forskrifter')) return ['central'];
+    if (filename?.startsWith('lovtidend-avd1')) return ['gazette1'];
+    if (filename?.startsWith('lovtidend-avd2')) return ['gazette2'];
+  }
+  if (citation.type === 'dok') {
+    if (citation.base === 'NL') return ['laws'];
+    if (citation.base === 'LTI') return ['gazette1'];
+    if (citation.base === 'LTII') return ['gazette2'];
+    return ['central'];
+  }
+  if (citation.type === 'journal') return ['gazette1', 'gazette2'];
+  const law = citation.type === 'ref' && citation.key.startsWith('lov/');
+  const regulation = citation.type === 'ref' && citation.key.startsWith('forskrift/');
+  const consolidated = law
+    ? ['laws' as const]
+    : regulation
+      ? ['central' as const]
+      : ['laws' as const, 'central' as const];
+  const gazette = law ? ['gazette1' as const] : ['gazette1' as const, 'gazette2' as const];
+  if (edition === 'promulgated') return gazette;
+  if (edition === 'consolidated' || !crossEdition) return consolidated;
+  return [...consolidated, ...gazette];
+}
+
+function recordFilename(key: string): string | undefined {
+  const payload = Buffer.from(key.slice('norlaw:'.length), 'base64url').toString('utf8');
+  const match = /^\["([a-z0-9.-]+)","/i.exec(payload);
+  return match?.[1];
+}
+
+/** A known exact record names only its source archive, even if sibling archives are still building. */
+export function citationFreshness(freshness: Freshness, citation: Citation): Freshness {
+  if (citation.type !== 'record') return freshness;
+  const filename = recordFilename(citation.key);
+  const source = freshness.packages.find((pkg) => pkg.filename === filename);
+  return source ? { ...freshness, packages: [source] } : freshness;
+}

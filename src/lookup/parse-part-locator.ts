@@ -1,0 +1,69 @@
+/** @fileoverview Decode printed Norwegian provision and subdivision addresses. @module lookup/parse-part-locator */
+
+import type { PartLocator, PartStep } from '../domain/document.js';
+import { normalizePartLabel } from '../domain/identity.js';
+
+const ordinal = new Map([
+  ['første', 1],
+  ['fyrste', 1],
+  ['annet', 2],
+  ['andre', 2],
+  ['tredje', 3],
+  ['fjerde', 4],
+  ['femte', 5],
+  ['sjette', 6],
+  ['sjuende', 7],
+  ['syvende', 7],
+  ['åttende', 8],
+  ['niende', 9],
+  ['tiende', 10],
+]);
+
+const groupPattern = /^(kapittel|kap\.?|del|vedlegg)\s*([ivxlcdm]+|\d+)(?=$|[\s,;/:.])/i;
+const labelPattern =
+  /^(?:(?:§\s*)\d+(?:\s*[-–]\s*\d+)*(?:\s*[a-zæøå](?![\p{L}\p{N}]))?|(?:[\p{L}\p{N}]+\/)?(?:artikkel\s*|art\.\s*|a)\d+(?:[a-z](?![\p{L}\p{N}]))?|(?:§)?\d+(?:[-–]\d+)*(?:[a-zæøå](?![\p{L}\p{N}]))?)(?=$|[\s_])/iu;
+
+/** Convert an exact section, chapter, article, or source-anchor spelling to a locator. */
+export function parsePartLocator(source: string): PartLocator | undefined {
+  let rest = source.trim().normalize('NFC').replace(/^#/, '');
+  const chapterPath: string[] = [];
+  let group = groupPattern.exec(rest);
+  while (group?.[0]) {
+    chapterPath.push(normalizePartLabel(group[0]));
+    rest = rest.slice(group[0].length).replace(/^[\s,;/:.]+/, '');
+    group = groupPattern.exec(rest);
+  }
+  if (!rest) {
+    const label = chapterPath.pop();
+    return label ? { label, ...(chapterPath.length && { chapterPath }) } : undefined;
+  }
+  const match = labelPattern.exec(rest);
+  if (!match) return undefined;
+  const label = normalizePartLabel(match[0]);
+  rest = rest.slice(match[0].length).trim();
+  const tail: PartStep[] = [];
+  while (rest) {
+    const step =
+      /^(nr\.?\s*(\d+)|bokstav\s+([a-zæøå])|([\p{L}]+|\d+\.?)\s+(ledd|setning)|_(l|n|b|s)(\d+|[a-zæøå]))(?=$|[\s_])/iu.exec(
+        rest,
+      );
+    if (!step) return undefined;
+    const [, , number, letter, count, kind, shortKind, shortValue] = step;
+    if (letter || shortKind === 'b') {
+      const value = (letter ?? shortValue)?.toLowerCase();
+      if (!value || !/^[a-zæøå]$/.test(value)) return undefined;
+      tail.push({ kind: 'bokstav', value });
+    } else {
+      const value = count
+        ? (ordinal.get(count.toLowerCase()) ?? Number.parseInt(count, 10))
+        : Number(number ?? shortValue);
+      if (!Number.isSafeInteger(value) || value < 1) return undefined;
+      const stepKind =
+        kind?.toLowerCase() ?? (shortKind === 'l' ? 'ledd' : shortKind === 's' ? 'setning' : 'nr');
+      if (stepKind !== 'ledd' && stepKind !== 'nr' && stepKind !== 'setning') return undefined;
+      tail.push({ kind: stepKind, value });
+    }
+    rest = rest.slice(step[0].length).trim();
+  }
+  return { label, ...(chapterPath.length && { chapterPath }), ...(tail.length && { tail }) };
+}
