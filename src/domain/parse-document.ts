@@ -5,17 +5,17 @@
 
 import { Buffer } from 'node:buffer';
 import { parse } from 'parse5';
-import { deriveStatus, extractDate, parseCommencement } from './commencement.js';
-import type {
-  AmendmentEvidence,
-  DocumentBase,
-  DocumentKind,
-  DocumentSource,
-  ParsedDocument,
-  SourceLink,
+import { deriveStatus, extractDate, parseCommencement, sourceBuildDay } from './commencement.js';
+import {
+  type AmendmentEvidence,
+  type DocumentKind,
+  type DocumentSource,
+  documentBases,
+  type ParsedDocument,
+  type SourceLink,
 } from './document.js';
-import { normalizeRefId } from './identity.js';
-import { languageTag, readParts, standaloneNotes } from './read-parts.js';
+import { languageTag, normalizeRefId } from './identity.js';
+import { readParts, standaloneNotes } from './read-parts.js';
 import {
   attr,
   type Element,
@@ -96,7 +96,8 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
   if (!refId || !dokId || !title)
     throw new DocumentParseError(source, 'Valid refID, dokID and title are required');
   const dok = /^(NL|SF|DEL|INS|STV|LTI|LTII)\/(.+)$/iu.exec(dokId);
-  const base = dok?.[1]?.toUpperCase() as DocumentBase | undefined;
+  const prefix = dok?.[1]?.toUpperCase();
+  const base = documentBases.find((name) => name === prefix);
   if (!base || !dok?.[2] || normalizeRefId(dok[2]) !== refId) {
     throw new DocumentParseError(source, 'refID and dokID disagree');
   }
@@ -216,15 +217,26 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
     ),
   ];
   const commencement = parseCommencement(value('dateInForce'));
-  const status = deriveStatus(
-    commencement,
-    source.lastModified,
-    parts.some((part) => part.state === 'future'),
+  const day = sourceBuildDay(source.lastModified);
+  // Gazette replacement markup describes the affected instrument, not the announcement.
+  const hasFuture = parts.some((part) =>
+    edition === 'consolidated'
+      ? part.state === 'future'
+      : part.commencement?.dates.some((date) => date > day),
   );
+  const status = deriveStatus(commencement, day, hasFuture);
   const legacyId = value('legacyID');
   const eli = value('eli');
   const journalNumber = value('journalNumber');
   const ministry = value('ministry');
+  const ministries = [
+    ...new Set(
+      (rawHeaders.get('ministry') ?? []).flatMap((element) => {
+        const items = [...elements(element)].filter((node) => node.tagName === 'li');
+        return (items.length ? items : [element]).map(sourceText).filter(Boolean);
+      }),
+    ),
+  ];
   const subunit = value('subunit');
   const appliesTo = value('appliesTo');
   const promulgationDate = extractDate(value('dateOfPublication') ?? '');
@@ -274,6 +286,7 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
     ...(eli && { eli }),
     ...(journalNumber && { journalNumber }),
     ...(ministry && { ministry }),
+    ministries,
     ...(subunit && { subunit }),
     ...(appliesTo && { appliesTo }),
     ...(promulgationDate && { promulgationDate }),

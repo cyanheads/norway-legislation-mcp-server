@@ -25,7 +25,7 @@ const labelPattern =
 
 /** Convert an exact section, chapter, article, or source-anchor spelling to a locator. */
 export function parsePartLocator(source: string): PartLocator | undefined {
-  let rest = source.trim().normalize('NFC').replace(/^#/, '');
+  let rest = source.trim().normalize('NFC').replace(/^#/, '').replace(/[‐‑—]/gu, '-');
   const chapterPath: string[] = [];
   let group = groupPattern.exec(rest);
   while (group?.[0]) {
@@ -43,6 +43,15 @@ export function parsePartLocator(source: string): PartLocator | undefined {
   rest = rest.slice(match[0].length).trim();
   const tail: PartStep[] = [];
   while (rest) {
+    const printed = /^\((\d+)\)(?:\s+([a-zæøå])(?=$|\s))?(?=$|\s)/iu.exec(rest);
+    if (printed) {
+      const value = Number(printed[1]);
+      if (!Number.isSafeInteger(value) || value < 1) return undefined;
+      tail.push({ kind: 'ledd', value });
+      if (printed[2]) tail.push({ kind: 'bokstav', value: printed[2].toLowerCase() });
+      rest = rest.slice(printed[0].length).trim();
+      continue;
+    }
     const step =
       /^(nr\.?\s*(\d+)|bokstav\s+([a-zæøå])|([\p{L}]+|\d+\.?)\s+(ledd|setning)|_(l|n|b|s)(\d+|[a-zæøå]))(?=$|[\s_])/iu.exec(
         rest,

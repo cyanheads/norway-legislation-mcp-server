@@ -1,7 +1,8 @@
 /** @fileoverview Synthetic Lovdata records for offline tool contracts. @module tests/tools/mirror-fixture */
 
+import { PARSER_VERSION } from '@/domain/document.js';
 import { parseDocument } from '@/domain/parse-document.js';
-import { parserVersion, store } from '@/mirror/store.js';
+import { store } from '@/mirror/store.js';
 import { documentWriter } from '@/mirror/write-document.js';
 
 export const act = 'lov/2020-01-15-1';
@@ -64,7 +65,7 @@ const packages = [
           'DEL',
           'Arkivdelegering',
           '<p>Myndigheten delegeres.</p>',
-          authority(actBasis),
+          authority(`${actBasis}<a href="/dokument/SF/${regulation}/%C2%A72">Forskriften § 2</a>`),
         ),
       ],
       [
@@ -128,7 +129,7 @@ export async function seedMirror() {
           .prepare(
             'INSERT INTO generations(filename,last_modified,size_bytes,built_at,parser_version) VALUES (?,?,?,?,?)',
           )
-          .run(filename, build, 512, build, parserVersion).lastInsertRowid,
+          .run(filename, build, 512, build, PARSER_VERSION).lastInsertRowid,
       );
       for (const [member, markup] of members) {
         write(generation, parseDocument(markup, { filename, member, lastModified: build }));

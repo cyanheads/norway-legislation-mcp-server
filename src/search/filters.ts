@@ -4,7 +4,7 @@ import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import { normalizeAlias } from '../domain/identity.js';
 import { editionSchema, kindSchema } from '../lookup/document-row.js';
-import type { Family } from '../shared/result.js';
+import type { PackageFamily } from '../mirror/source.js';
 
 export const status = z.enum([
   'current',
@@ -69,7 +69,7 @@ export const searchFilters = {
   status: status
     .optional()
     .describe(
-      'Commencement status. Defaults to current (in_force or partly_pending) for consolidations and any for announcements.',
+      'Commencement status. Defaults to current (in_force, partly_pending, or unknown) for consolidations and any for announcements.',
     ),
   legalArea: optionalText.describe('Legal area code or full label, chiefly available for laws.'),
 };
@@ -103,7 +103,7 @@ export function effectiveScope(i: SearchInput) {
         hint: 'Use norlaw_list_reference with topic kinds, then choose kinds that share an edition.',
       },
     });
-  const families: Family[] =
+  const families: PackageFamily[] =
     edition === 'consolidated'
       ? [
           ...(!i.kinds || i.kinds.includes('law') ? ['laws' as const] : []),
@@ -125,9 +125,21 @@ export function where(p: Predicate, clause: string, ...params: SqlValue[]) {
   p.clauses.push(clause);
   p.params.push(...params);
 }
-export function statusFilter(p: Predicate, state: z.infer<typeof status>) {
-  if (state === 'current') where(p, "d.status IN ('in_force','partly_pending')");
-  else if (state !== 'any') where(p, 'd.status=?', state);
+export function statusFilter(p: Predicate, state: z.infer<typeof status>, includeLocal = false) {
+  if (state === 'current') {
+    const current = "d.status IN ('in_force','partly_pending','unknown')";
+    where(p, includeLocal ? `(${current} OR d.kind='local_regulation')` : current);
+  } else if (state !== 'any') where(p, 'd.status=?', state);
+}
+/** Match an indexed issuer or the previously published whole-header value. */
+export function ministryFilter(p: Predicate, name: string) {
+  const key = normalizeAlias(name);
+  where(
+    p,
+    '(d.id IN (SELECT doc_id FROM document_ministries WHERE key=?) OR d.ministry_key=?)',
+    key,
+    key,
+  );
 }
 export function kindFilter(p: Predicate, kinds: z.infer<typeof kindSchema>[] | undefined) {
   if (kinds) where(p, 'd.kind IN (SELECT value FROM json_each(?))', JSON.stringify(kinds));

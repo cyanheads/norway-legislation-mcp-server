@@ -1,5 +1,6 @@
 /** @fileoverview Search active legislation with ranked FTS5 provision hits. @module tools/search-text */
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   type DocumentRow,
   documentSummary,
@@ -57,7 +58,7 @@ export const searchText = tool('norlaw_search_text', {
       .trim()
       .min(1)
       .describe(
-        'Words, quoted phrases, prefixes with *, or expressions such as oppsigelse AND (frist OR varsel).',
+        'Words, quoted phrases, prefixes with *, or expressions such as oppsigelse AND (frist OR varsel). An unquoted § separates terms.',
       ),
     documents: z
       .array(z.string().trim().min(1))
@@ -87,6 +88,31 @@ export const searchText = tool('norlaw_search_text', {
   enrichment: {
     notice: z.string().optional().describe('Guidance when there are no hits.'),
   },
+  errors: [
+    {
+      reason: 'invalid_fts_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The expression uses unsupported full-text syntax.',
+      recovery:
+        'Use words, a quoted phrase, prefix*, parentheses, or binary AND, OR and NOT between terms.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'incompatible_filters',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The selected kinds, edition or status cannot be combined.',
+      recovery: 'Check norlaw_list_reference for compatible kinds, editions and status values.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'mirror_not_ready',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The local mirror cannot be opened or a required package has no readable build.',
+      recovery: 'Call norlaw_list_reference with topic freshness to check package progress.',
+      thrownBy: 'service',
+      retryable: true,
+    },
+  ],
   handler(i, ctx) {
     const expression = ftsExpression(i.query);
     const scope = effectiveScope(i);

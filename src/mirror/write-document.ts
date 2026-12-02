@@ -20,6 +20,9 @@ export function documentWriter(
     'INSERT OR IGNORE INTO aliases(doc_id,key,alias_kind) VALUES (?,?,?)',
   );
   const putTerm = db.prepare('INSERT OR IGNORE INTO title_terms(doc_id,term) VALUES (?,?)');
+  const putMinistry = db.prepare(
+    'INSERT OR IGNORE INTO document_ministries(doc_id,key,name) VALUES (?,?,?)',
+  );
   const putArea = db.prepare('INSERT OR IGNORE INTO legal_areas(doc_id,value) VALUES (?,?)');
   const putCelex = db.prepare('INSERT OR IGNORE INTO celex_links(doc_id,value) VALUES (?,?)');
   const putInForce = db.prepare('INSERT OR IGNORE INTO in_force_dates(doc_id,value) VALUES (?,?)');
@@ -62,6 +65,10 @@ export function documentWriter(
         JSON.stringify(metadata),
       ).lastInsertRowid,
     );
+    for (const ministry of document.ministries ?? []) {
+      const key = normalizeAlias(ministry);
+      if (key) putMinistry.run(id, key, ministry);
+    }
     for (const alias of document.aliases) {
       const key = normalizeAlias(alias.value);
       if (!key) continue;

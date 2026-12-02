@@ -48,7 +48,7 @@ const examples: Record<
     ],
     [
       'recordId and sourcePath',
-      'Use the exact record ID and build-bound selector from the outline to read an ambiguous, unnamed or oversized part.',
+      'Read a compact outline row with document.recordId and a locator containing its sourcePath and document.build. Use outline "full" to obtain portable locators for unnamed nodes.',
     ],
   ],
   status: [
@@ -61,7 +61,7 @@ const examples: Record<
     ['unknown', 'Absent or indeterminate commencement evidence.'],
     [
       'current',
-      'Searches include in_force and partly_pending consolidated records. Announcements record commencement and cannot establish continued applicability.',
+      'Searches include in_force, partly_pending, and unknown consolidated records. Announcements record commencement and cannot establish continued applicability.',
     ],
   ],
   coverage: [
@@ -148,7 +148,7 @@ export const listReference = tool('norlaw_list_reference', {
           topic === 'ministries'
             ? db
                 .prepare<{ key: string; description: string }>(
-                  "SELECT DISTINCT json_extract(metadata,'$.ministry') AS key,json_extract(metadata,'$.ministry') AS description FROM active_documents WHERE ministry_key IS NOT NULL ORDER BY key",
+                  'SELECT min(m.name) AS key,min(m.name) AS description FROM document_ministries m JOIN active_documents d ON d.id=m.doc_id GROUP BY m.key ORDER BY key',
                 )
                 .all()
             : db

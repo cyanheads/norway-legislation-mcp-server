@@ -1,19 +1,19 @@
 /** @fileoverview Retrieve complete source text for requested Norwegian provisions. @module mcp-server/tools/definitions/get-provision.tool */
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { documentSummary, summarySchema } from '../../../lookup/document-row.js';
-import { documentInput, missFields, validateSourceSelector } from '../../../lookup/lookup-input.js';
-import { parseDocumentCitation } from '../../../lookup/parse-document-citation.js';
+import { refreshLocatorNotice, unparsedPartNotice } from '../../../lookup/document-view.js';
+import {
+  documentInput,
+  missFields,
+  resolveReadTarget,
+  validateSourceSelector,
+} from '../../../lookup/lookup-input.js';
 import {
   exactSelectorSchema,
   partCitationSchema,
   partTextSchema,
 } from '../../../lookup/part-schema.js';
-import {
-  citationFamilies,
-  citationFreshness,
-  resolveDocument,
-} from '../../../lookup/resolve-document.js';
 import {
   checkCitationPart,
   citePart,
@@ -22,7 +22,10 @@ import {
   selectPart,
 } from '../../../lookup/select-part.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
-import { formatResult, resultContext, resultFields } from '../../../shared/result.js';
+import { readOnly } from '../../../search/filters.js';
+import { formatResult, resultFields } from '../../../shared/result.js';
+
+const provisionBatchLimit = 10;
 
 const provisionResult = z
   .object({
@@ -57,14 +60,13 @@ const provisionResult = z
 export const getProvision = tool('norlaw_get_provision', {
   title: 'Get Norwegian legislation provisions',
   description:
-    'Read up to ten cited provisions or exact source paths from one Norwegian legislation record. Returns complete source Markdown, change notes, footnotes, and parallel future variants when present. Use the exact returned recordId with a build-bound path from norlaw_get_document, norlaw_search_text, or norlaw_lookup_citation.',
-  annotations: { readOnlyHint: true },
+    'Read cited provisions or exact source paths from one Norwegian legislation record, processing up to ten per call. Returns complete source Markdown, change notes, footnotes, and parallel future variants when present. Use document.recordId with a portable locator from a full outline, search hit, or verified citation. For a compact outline, combine its sourcePath with document.build to form the locator.',
+  annotations: readOnly,
   input: z.strictObject({
     ...documentInput,
     provisions: z
       .array(exactSelectorSchema)
       .min(1)
-      .max(10)
       .describe('Provision selectors in request order, including any repeated selectors.'),
   }),
   output: z.object({
@@ -81,14 +83,45 @@ export const getProvision = tool('norlaw_get_provision', {
       .array(provisionResult)
       .optional()
       .describe('One independent provision outcome per selector, in request order.'),
+    partReason: z
+      .literal('unparsed')
+      .optional()
+      .describe('The part embedded in the document citation could not be parsed.'),
+    deferred: z
+      .array(exactSelectorSchema)
+      .optional()
+      .describe('Unprocessed selectors to submit with the same document, edition and language.'),
     ...missFields,
   }),
   enrichment: {
-    notice: z.string().optional().describe('Guidance for an unresolved document lookup.'),
+    notice: z.string().optional().describe('Guidance for an unresolved lookup or deferred batch.'),
   },
   errors: [
     {
+      reason: 'source_record_required',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A source path is paired with a logical identifier.',
+      recovery: 'Use the exact recordId returned with the locator.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'edition_mismatch',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The requested edition differs from the edition of the citation or source record.',
+      recovery: 'Use requiredEdition or omit the edition filter.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'conflicting_citation_part',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The explicit selection conflicts with the part in the document citation.',
+      recovery:
+        'Pass the document without an embedded provision or select a part within that provision.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'mirror_not_ready',
+      thrownBy: 'service',
       code: JsonRpcErrorCode.ServiceUnavailable,
       retryable: true,
       when: 'A required package has no readable build.',
@@ -96,26 +129,11 @@ export const getProvision = tool('norlaw_get_provision', {
     },
   ],
   handler(input, ctx) {
-    for (const selector of input.provisions) validateSourceSelector(input.document, selector);
+    const requestedParts = input.provisions.slice(0, provisionBatchLimit);
+    for (const selector of requestedParts) validateSourceSelector(input.document, selector);
     return withMirrorSnapshot((db, freshness) => {
-      const citation = parseDocumentCitation(input.document);
-      if ('edition' in citation && input.edition && citation.edition !== input.edition) {
-        throw validationError(`The document citation requires edition ${citation.edition}.`, {
-          requiredEdition: citation.edition,
-        });
-      }
-      const context = resultContext(
-        citationFreshness(freshness, citation),
-        citationFamilies(citation, input.edition),
-        'complete',
-      );
-      const resolution = resolveDocument(db, input.document, input);
+      const { context, resolution } = resolveReadTarget(db, freshness, input);
       if (!resolution.found) {
-        if (resolution.requiredEdition)
-          throw validationError(
-            `The document record requires edition ${resolution.requiredEdition}.`,
-            { requiredEdition: resolution.requiredEdition },
-          );
         ctx.enrich({ notice: resolution.notice });
         return {
           ...context,
@@ -125,8 +143,18 @@ export const getProvision = tool('norlaw_get_provision', {
         };
       }
       const doc = resolution.document;
+      if (resolution.unparsedPart) {
+        ctx.enrich.notice(unparsedPartNotice);
+        return {
+          ...context,
+          found: true,
+          document: documentSummary(doc),
+          alternatives: resolution.alternatives.map(documentSummary),
+          partReason: 'unparsed' as const,
+        };
+      }
       const parts = documentParts(db, doc);
-      const provisions = input.provisions.map((requested): z.infer<typeof provisionResult> => {
+      const provisions = requestedParts.map((requested): z.infer<typeof provisionResult> => {
         ctx.signal.throwIfAborted();
         const selected = selectPart(
           parts,
@@ -162,16 +190,23 @@ export const getProvision = tool('norlaw_get_provision', {
           outcome: selected.kind,
           notice:
             selected.kind === 'source_build_changed'
-              ? 'Call norlaw_get_document without a part to obtain selectors for the current build.'
-              : 'Inspect the source outline with norlaw_get_document to locate the exact provision.',
+              ? refreshLocatorNotice
+              : 'Call norlaw_get_document without a part for groups and labelled provisions. Use outline "full" to locate other nodes.',
         };
       });
+      const deferred = input.provisions.slice(provisionBatchLimit);
+      if (deferred.length) {
+        ctx.enrich({
+          notice: `Submit deferred with the same document, edition and language to continue (${deferred.length} remaining).`,
+        });
+      }
       return {
         ...context,
         found: true,
         document: documentSummary(doc),
         alternatives: resolution.alternatives.map(documentSummary),
         provisions,
+        ...(deferred.length && { deferred }),
       };
     });
   },

@@ -3,9 +3,9 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { sourceBuildSchema } from '../lookup/document-row.js';
 import type { Freshness } from '../mirror/legislation-mirror.js';
+import type { PackageFamily } from '../mirror/source.js';
 
-export const mirrorFamilies = ['laws', 'central', 'gazette1', 'gazette2'] as const;
-export type Family = (typeof mirrorFamilies)[number];
+const mirrorFamilies: readonly PackageFamily[] = ['laws', 'central', 'gazette1', 'gazette2'];
 export const attribution = {
   credit:
     'Contains data under the Norwegian licence for Open Government data (NLOD) distributed by Lovdata',
@@ -37,7 +37,7 @@ export const resultFields = {
 /** Evaluate the required package coverage inside the query snapshot. */
 export function resultContext(
   freshness: Freshness,
-  families: readonly Family[] = mirrorFamilies,
+  families: readonly PackageFamily[] = mirrorFamilies,
   mode: 'complete' | 'partial' | 'reference' = 'partial',
 ) {
   const packages = freshness.packages.filter((p) => families.includes(p.family));

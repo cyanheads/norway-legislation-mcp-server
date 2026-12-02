@@ -11,7 +11,7 @@ function invalid(): never {
 }
 /** Quotes every operand and permits only the documented operators. */
 export function ftsExpression(query: string): string {
-  const token = /\s+|"(?:[^"]|"")*"|\(|\)|[\p{L}\p{N}_-]+|\*/guy;
+  const token = /(?<separator>[\s§]+)|"(?:[^"]|"")*"|\(|\)|[\p{L}\p{N}_-]+|\*/guy;
   const parts: string[] = [];
   let depth = 0;
   let expectTerm = true;
@@ -23,7 +23,7 @@ export function ftsExpression(query: string): string {
     if (!m) invalid();
     const t = m[0];
     at = token.lastIndex;
-    if (/^\s+$/u.test(t)) {
+    if (m.groups?.separator) {
       suffixAllowed = false;
       continue;
     }

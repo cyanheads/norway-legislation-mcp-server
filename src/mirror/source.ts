@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout } from 'node:timers/promises';
+import { isErrorWithCode } from '@cyanheads/mcp-ts-core/utils';
 import { z } from 'zod';
 import { mirrorDirectory } from './store.js';
 
@@ -173,7 +174,7 @@ function discardPartial(path: string): void {
   try {
     rmSync(path, { force: true });
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = isErrorWithCode(error) ? error.code : undefined;
     if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) throw error;
     // A losing process may still have its old file open on Windows. Reclaim it on a later run.
   }
@@ -219,7 +220,7 @@ export function ownPartial(
       // A stale writer can finish appending to its old inode, so never rename or link that inode to the new writer.
       copyFileSync(previous, path, constants.COPYFILE_EXCL);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (!isErrorWithCode(error) || error.code !== 'ENOENT') throw error;
     }
     discardPartial(previous);
   }
@@ -230,7 +231,7 @@ async function fileSize(path: string): Promise<number> {
   try {
     return (await stat(path)).size;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    if (isErrorWithCode(error) && error.code === 'ENOENT') return 0;
     throw error;
   }
 }

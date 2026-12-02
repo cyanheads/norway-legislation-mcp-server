@@ -6,9 +6,17 @@
 import type { Commencement, DocumentStatus } from './document.js';
 import { isoDate } from './identity.js';
 
-const months =
+/** Norwegian month names in calendar order. */
+export const months =
   'januar februar mars april mai juni juli august september oktober november desember'.split(' ');
 const datePattern = `\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.?\\s+(?:${months.join('|')}|jan|feb|apr|aug|sep|sept|okt|nov|des)\\.?\\s+\\d{4}`;
+/** Global patterns are safe to share: `matchAll` clones and `replace` resets `lastIndex`. */
+const dateMatches = new RegExp(`(?<![\\d-])(?:${datePattern})(?![\\d-])`, 'giu');
+const dateTokens = new RegExp(datePattern, 'giu');
+const rangePattern = new RegExp(
+  `^\\s*(?:fra\\s+)?(${datePattern})\\s*(?:[–—-]|til)\\s*(${datePattern})\\s*$`,
+  'iu',
+);
 const flags = {
   king_decides: /\bkongen\s+(?:bestemmer|fastset(?:t)?|fastsetter)\b/iu,
   ministry_decides: /\bdepartementet\s+(?:bestemmer|fastset(?:t)?|fastsetter)\b/iu,
@@ -17,16 +25,16 @@ const flags = {
 
 /** Finds the first supported, valid calendar date in a source string. */
 export function extractDate(raw: string): string | undefined {
-  for (const match of raw.matchAll(new RegExp(`(?<![\\d-])(?:${datePattern})(?![\\d-])`, 'giu'))) {
-    const value = match[0];
+  for (const [value] of raw.matchAll(dateMatches)) {
     const iso = isoDate(value);
     if (iso) return iso;
-    const named = /^(\d{1,2})\.?\s+(\p{L}+)\.?\s+(\d{4})$/iu.exec(value);
-    if (!named?.[1] || !named[2] || !named[3]) continue;
-    const month = months.findIndex((name) => name.startsWith(named[2]?.toLowerCase() ?? ''));
+    const [, day, name, year] = /^(\d{1,2})\.?\s+(\p{L}+)\.?\s+(\d{4})$/iu.exec(value) ?? [];
+    if (!day || !name || !year) continue;
+    const prefix = name.toLowerCase();
+    const month = months.findIndex((candidate) => candidate.startsWith(prefix));
     if (month !== -1) {
       const result = isoDate(
-        `${named[3]}-${String(month + 1).padStart(2, '0')}-${named[1].padStart(2, '0')}`,
+        `${year}-${String(month + 1).padStart(2, '0')}-${day.padStart(2, '0')}`,
       );
       if (result) return result;
     }
@@ -45,10 +53,6 @@ export function parseCommencement(raw?: string): Commencement {
   };
   if (!raw) return result;
   const dates = new Set<string>();
-  const rangePattern = new RegExp(
-    `^\\s*(?:fra\\s+)?(${datePattern})\\s*(?:[–—-]|til)\\s*(${datePattern})\\s*$`,
-    'iu',
-  );
   for (const clause of raw
     .split(/[,;\n]+/u)
     .map((part) => part.trim())
@@ -62,14 +66,11 @@ export function parseCommencement(raw?: string): Commencement {
       dates.add(from);
       continue;
     }
-    const matches = [
-      ...clause.matchAll(new RegExp(`(?<![\\d-])(?:${datePattern})(?![\\d-])`, 'giu')),
-    ];
-    for (const match of matches) {
-      const date = extractDate(match[0]);
+    for (const [match] of clause.matchAll(dateMatches)) {
+      const date = extractDate(match);
       if (date) dates.add(date);
     }
-    let remainder = clause.replace(new RegExp(datePattern, 'giu'), '');
+    let remainder = clause.replace(dateTokens, '');
     for (const [flag, pattern] of Object.entries(flags)) {
       if (!pattern.test(clause)) continue;
       if (!result.flags.includes(flag)) result.flags.push(flag);
@@ -84,13 +85,17 @@ export function parseCommencement(raw?: string): Commencement {
 
 const osloDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Oslo', dateStyle: 'short' });
 
+/** Compare published dates with the civil date of the archive build. */
+export function sourceBuildDay(lastModified: string): string {
+  return osloDay.format(new Date(lastModified));
+}
+
 /** Derives commencement at the source build's Oslo calendar day. */
 export function deriveStatus(
-  evidence: Commencement,
-  lastModified: string,
+  evidence: Pick<Commencement, 'qualifiers' | 'flags'> & { raw?: string | undefined },
+  day: string,
   hasFuture: boolean,
 ): DocumentStatus {
-  const today = osloDay.format(new Date(lastModified));
   const independent = parseCommencement(
     evidence.raw
       ?.split(/[,;\n]+/u)
@@ -100,9 +105,9 @@ export function deriveStatus(
       )
       .join(', '),
   );
-  const commenced = independent.dates.some((date) => date <= today);
+  const commenced = independent.dates.some((date) => date <= day);
   const pending =
-    evidence.flags.length > 0 || hasFuture || independent.dates.some((date) => date > today);
+    evidence.flags.length > 0 || hasFuture || independent.dates.some((date) => date > day);
   if (commenced) return pending ? 'partly_pending' : 'in_force';
   return pending ? 'not_in_force' : 'unknown';
 }

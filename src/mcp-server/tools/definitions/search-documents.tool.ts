@@ -1,11 +1,14 @@
 /** @fileoverview Filter legislation by published metadata. @module tools/search-documents */
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { normalizeAlias } from '../../../domain/identity.js';
 import {
   type DocumentRow,
   documentMetadata,
   documentSummary,
+  ministriesSchema,
+  statusBasisFor,
+  statusBasisSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
@@ -13,6 +16,7 @@ import {
   baseFilters,
   dateRange,
   effectiveScope,
+  ministryFilter,
   optionalText,
   page,
   pageFields,
@@ -49,6 +53,7 @@ const input = z.strictObject({
 const item = summarySchema
   .extend({
     ministry: z.string().optional().describe('Issuing ministry.'),
+    ministries: ministriesSchema,
     subunit: z.string().optional().describe('Issuing subunit.'),
     appliesTo: z.string().optional().describe('Published geographical applicability.'),
     promulgationDate: z.string().optional().describe('Promulgation date.'),
@@ -63,9 +68,7 @@ const item = summarySchema
           .describe('A published legal area code and its label when present.'),
       )
       .describe('Assigned legal areas.'),
-    statusBasis: z
-      .string()
-      .describe('Whether status reflects consolidation or announcement commencement.'),
+    statusBasis: statusBasisSchema,
   })
   .describe('Matching document summary and published metadata.');
 export const searchDocuments = tool('norlaw_search_documents', {
@@ -83,18 +86,45 @@ export const searchDocuments = tool('norlaw_search_documents', {
   enrichment: {
     notice: z.string().optional().describe('Guidance for a zero-result search.'),
   },
+  errors: [
+    {
+      reason: 'invalid_celex',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The CELEX identifier is malformed.',
+      recovery: 'Supply a CELEX identifier such as 32016R0679.',
+    },
+    {
+      reason: 'empty_terms',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The query or place filter has no searchable terms.',
+      recovery: 'Include at least one letter or digit in the filter.',
+    },
+    {
+      reason: 'incompatible_filters',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The selected kinds, edition or status cannot be combined.',
+      recovery: 'Check norlaw_list_reference for compatible kinds, editions and status values.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'mirror_not_ready',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The local mirror cannot be opened or a required package has no readable build.',
+      recovery: 'Call norlaw_list_reference with topic freshness to check package progress.',
+      thrownBy: 'service',
+      retryable: true,
+    },
+  ],
   handler(i, ctx) {
     const scope = effectiveScope(i);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness, scope.families, 'complete');
       const p = baseFilters(i, scope);
       if (i.amendingActs !== 'include') where(p, 'd.amending=?', i.amendingActs === 'only' ? 1 : 0);
-      if (i.ministry) where(p, 'd.ministry_key=?', normalizeAlias(i.ministry));
+      if (i.ministry) ministryFilter(p, i.ministry);
       if (i.celex) {
         if (!/^[0-9][0-9]{4}[A-Z]{1,2}[0-9]{4}(?:[A-Z0-9()_-]+)?$/i.test(i.celex))
-          throw validationError('Use a CELEX identifier such as 32016R0679.', {
-            reason: 'invalid_celex',
-          });
+          throw ctx.fail('invalid_celex', 'Use a CELEX identifier such as 32016R0679.');
         where(p, 'd.id IN (SELECT doc_id FROM celex_links WHERE value=?)', i.celex.toUpperCase());
       }
       for (const [value, table, column] of [
@@ -104,9 +134,7 @@ export const searchDocuments = tool('norlaw_search_documents', {
         if (value) {
           const normalized = normalizeAlias(value);
           if (!normalized)
-            throw validationError('Supply at least one letter or digit in search terms.', {
-              reason: 'empty_terms',
-            });
+            throw ctx.fail('empty_terms', 'Supply at least one letter or digit in search terms.');
           // Each document has at most one indexed row per token.
           where(
             p,
@@ -148,12 +176,13 @@ export const searchDocuments = tool('norlaw_search_documents', {
         return {
           ...documentSummary(row),
           ministry: m.ministry,
+          ministries: m.ministries,
           subunit: m.subunit,
           legalAreas: m.legalAreas,
           promulgationDate: m.promulgationDate,
           journalNumber: m.journalNumber,
           appliesTo: m.appliesTo,
-          statusBasis: m.edition === 'promulgated' ? 'announcement_commencement' : 'consolidation',
+          statusBasis: statusBasisFor(m.edition),
         };
       });
       const filters = Object.fromEntries(

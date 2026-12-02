@@ -1,7 +1,8 @@
 /** @fileoverview Combine source-linked amendment evidence without inferring changes from legislative prose. @module tools/list-amendments */
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { deriveStatus, sourceBuildDay } from '../../../domain/commencement.js';
 import type { AmendmentEvidence, ParsedDocument } from '../../../domain/document.js';
-import { normalizePartLabel } from '../../../domain/identity.js';
 import {
   documentSummary,
   editionSchema,
@@ -9,6 +10,7 @@ import {
   sourceBuildSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
+import { parseSectionFilter } from '../../../lookup/parse-section-filter.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
@@ -95,6 +97,9 @@ const row = z
     status: z
       .enum(['in_force', 'pending', 'partly_pending', 'withdrawn', 'unknown'])
       .describe('Status derived from the available commencement and withdrawal evidence.'),
+    statusBasis: z
+      .enum(['target_commencement', 'amending_record_commencement', 'withdrawal', 'unavailable'])
+      .describe('Evidence used to derive this amendment row status.'),
     effectiveDates: z.array(z.string()).describe('Distinct dates found in commencement evidence.'),
     sources: z.array(z.string()).describe('Evidence channels.'),
     records: z.array(version).describe('Distinct amending record identities and source fields.'),
@@ -112,7 +117,9 @@ export const listAmendments = tool('norlaw_list_amendments', {
     ...paging,
     limit: paging.limit.describe('Amending instruments per page, capped at 500. Defaults to 25.'),
     document: z.string().trim().min(1).describe('Document citation or exact record ID.'),
-    section: optionalText.describe('Limit to changes explicitly linked to this section.'),
+    section: optionalText.describe(
+      'Match a whole section such as § 4 or 14-9, or an exact authored part label.',
+    ),
     promulgation: dateRange.optional().describe('Promulgation date range.'),
     inForce: dateRange.optional().describe('Effective date range.'),
     includePending: z.boolean().default(true).describe('Include pending-only amendments.'),
@@ -132,7 +139,25 @@ export const listAmendments = tool('norlaw_list_amendments', {
       .optional()
       .describe('Guidance when the affected document cannot be resolved.'),
   },
+  errors: [
+    {
+      reason: 'invalid_section_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The section filter includes a subdivision.',
+      recovery: 'Pass only the section label, such as § 14-9.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'mirror_not_ready',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The local mirror cannot be opened or no relevant package has a readable build.',
+      recovery: 'Call norlaw_list_reference with topic freshness to check package progress.',
+      thrownBy: 'service',
+      retryable: true,
+    },
+  ],
   handler(i, ctx) {
+    const section = i.section ? JSON.stringify(parseSectionFilter(i.section)) : undefined;
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness);
       const scope =
@@ -155,19 +180,17 @@ export const listAmendments = tool('norlaw_list_amendments', {
         edition: ParsedDocument['edition'];
         language: string | null;
       };
-      const section = i.section && normalizePartLabel(i.section);
-      const sql =
-        "SELECT e.data,d.record_id,d.last_modified,d.filename,d.size_bytes,d.built_at,d.parser_version,d.edition,d.language,coalesce(json_extract(p.data,'$.url'),json_extract(d.metadata,'$.url')) AS url FROM amendment_evidence e JOIN active_documents d ON d.id=e.doc_id LEFT JOIN parts p ON p.id=e.part_id WHERE e.affected_ref_id=?" +
-        (section !== undefined
-          ? " AND (e.section_key=? OR (json_extract(e.data,'$.move.to.refId')=e.affected_ref_id AND json_extract(e.data,'$.move.to.section')=?))"
-          : '') +
-        ' ORDER BY d.record_id,e.position,e.id';
+      const sectionClause =
+        section === undefined
+          ? ''
+          : " AND (e.section_key IN (SELECT value FROM json_each(?)) OR (json_extract(e.data,'$.move.to.refId')=e.affected_ref_id AND json_extract(e.data,'$.move.to.section') IN (SELECT value FROM json_each(?))))";
       const entries = db
-        .prepare<EvidenceRow>(sql)
-        .all(r.document.work_key, ...(section !== undefined ? [section, section] : []));
+        .prepare<EvidenceRow>(
+          `SELECT e.data,d.record_id,d.last_modified,d.filename,d.size_bytes,d.built_at,d.parser_version,d.edition,d.language,coalesce(json_extract(p.data,'$.url'),json_extract(d.metadata,'$.url')) AS url FROM amendment_evidence e JOIN active_documents d ON d.id=e.doc_id LEFT JOIN parts p ON p.id=e.part_id WHERE e.affected_ref_id=?${sectionClause} ORDER BY d.record_id,e.position,e.id`,
+        )
+        .all(r.document.work_key, ...(section === undefined ? [] : [section, section]));
       type Item = z.infer<typeof row>;
       const grouped = new Map<string, Item>();
-      const sourceDays = new Map<string, string>();
       for (const e of entries) {
         const v: AmendmentEvidence = JSON.parse(e.data);
         const id = v.amendingRefId;
@@ -176,6 +199,7 @@ export const listAmendments = tool('norlaw_list_amendments', {
           group = {
             amendingRefId: id,
             status: 'unknown',
+            statusBasis: 'unavailable',
             effectiveDates: [],
             sources: [],
             records: [],
@@ -198,7 +222,6 @@ export const listAmendments = tool('norlaw_list_amendments', {
           wording: v.raw,
           commencement: v.commencement,
         });
-        sourceDays.set(id, e.last_modified.slice(0, 10));
       }
       type Header = Pick<
         ParsedDocument,
@@ -243,27 +266,37 @@ export const listAmendments = tool('norlaw_list_amendments', {
         g.title = pref?.title;
         g.promulgationDate = pref?.promulgationDate;
         const operative = g.records.filter((v) => !v.withdrawn);
-        const noteDates = g.evidence.flatMap((v) => v.commencement?.dates ?? []);
-        const dates = noteDates.length ? noteDates : operative.flatMap((v) => v.commencement.dates);
+        const targets = g.evidence.flatMap((v) =>
+          v.source !== 'announcement_header' && v.commencement
+            ? [{ evidence: v.commencement, build: v.build }]
+            : [],
+        );
+        const dates = targets.length
+          ? targets.flatMap(({ evidence }) => evidence.dates)
+          : operative.flatMap((v) => v.commencement.dates);
         g.effectiveDates = [...new Set(dates)].sort();
-        const day = sourceDays.get(g.amendingRefId) ?? '';
-        const past =
-          noteDates.some((v) => v <= day) ||
-          operative.some((v) => v.status === 'in_force' || v.status === 'partly_pending');
-        const pending =
-          noteDates.some((v) => v > day) ||
-          operative.some((v) => v.status === 'not_in_force' || v.status === 'partly_pending') ||
-          g.evidence.some((v) => v.commencement?.flags.length);
-        g.status =
-          g.records.length && !operative.length
-            ? 'withdrawn'
-            : past
-              ? pending
-                ? 'partly_pending'
-                : 'in_force'
-              : pending
-                ? 'pending'
-                : 'unknown';
+        if (g.records.length && !operative.length) {
+          g.status = 'withdrawn';
+          g.statusBasis = 'withdrawal';
+        } else {
+          const states = targets.length
+            ? targets.map(({ evidence, build }) =>
+                deriveStatus(evidence, sourceBuildDay(build.lastModified), false),
+              )
+            : operative.map((v) => v.status);
+          const past = states.includes('in_force') || states.includes('partly_pending');
+          const pending = states.includes('not_in_force') || states.includes('partly_pending');
+          g.status = past
+            ? pending
+              ? 'partly_pending'
+              : 'in_force'
+            : pending
+              ? 'pending'
+              : 'unknown';
+          if (targets.length) g.statusBasis = 'target_commencement';
+          else if (g.status !== 'unknown' || operative.some((v) => v.commencement.raw))
+            g.statusBasis = 'amending_record_commencement';
+        }
         if (
           (g.status === 'withdrawn' && !i.includeWithdrawn) ||
           (g.status === 'pending' && !i.includePending)

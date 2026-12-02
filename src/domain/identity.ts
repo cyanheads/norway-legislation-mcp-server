@@ -39,6 +39,16 @@ export function normalizePartLabel(label: string): string {
     );
 }
 
+/** Validates and normalizes BCP 47 tags while leaving malformed evidence sparse. */
+export function languageTag(value?: string): string | undefined {
+  if (!value) return undefined;
+  try {
+    return Intl.getCanonicalLocales(value)[0];
+  } catch {
+    return undefined;
+  }
+}
+
 /** Folds Norwegian letters for metadata aliases only. */
 export function normalizeAlias(value: string): string {
   return value

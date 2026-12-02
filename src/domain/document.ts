@@ -4,9 +4,10 @@
  */
 
 /** Bump when a parser change invalidates persisted body paths or derivations. */
-export const PARSER_VERSION = 5;
+export const PARSER_VERSION = 6;
 
-export type DocumentBase = 'NL' | 'SF' | 'DEL' | 'INS' | 'STV' | 'LTI' | 'LTII';
+export const documentBases = ['NL', 'SF', 'DEL', 'INS', 'STV', 'LTI', 'LTII'] as const;
+export type DocumentBase = (typeof documentBases)[number];
 export type DocumentKind =
   | 'law'
   | 'central_regulation'
@@ -64,6 +65,7 @@ export interface DocumentPart {
   language?: string;
   links: SourceLink[];
   markdown: string;
+  numberedLedd?: true;
   rawLanguage?: string;
   repealDate?: string;
   sourcePath: number[];
@@ -114,6 +116,7 @@ export interface ParsedDocument {
   legacyId?: string;
   legalAreas: { code: string; name?: string }[];
   legislativeHistory: string[];
+  ministries?: string[];
   ministry?: string;
   parts: DocumentPart[];
   promulgationDate?: string;

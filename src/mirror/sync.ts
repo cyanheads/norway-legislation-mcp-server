@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { defineMirror, type SqliteHandle, type SyncLease } from '@cyanheads/mcp-ts-core/mirror';
+import { PARSER_VERSION } from '../domain/document.js';
 import { parseDocument } from '../domain/parse-document.js';
 import { readArchive } from './archive.js';
 import {
@@ -15,7 +16,7 @@ import {
   packageScope,
   reclaimPartials,
 } from './source.js';
-import { parserVersion, store } from './store.js';
+import { store } from './store.js';
 import { documentWriter } from './write-document.js';
 
 const syncLease = store.syncLease;
@@ -24,6 +25,17 @@ let lease: SyncLease | undefined;
 
 type KnownPackage = { filename: string; active_generation: number | null };
 type Work = { build: PackageBuild; generation: number; token: string };
+
+/** Archive defects that make the downloaded file useless as a resumable prefix. */
+const corruptArchive = new Set([
+  'invalid_archive',
+  'missing_tar_terminator',
+  'invalid_archive_member',
+  'duplicate_archive_member',
+  'invalid_archive_directory',
+  'invalid_document',
+  'empty_archive',
+]);
 
 function failureCode(error: unknown): string {
   return error instanceof MirrorFailure
@@ -93,7 +105,7 @@ function recordManifest(
       build.lastModified,
       build.sizeBytes,
       checkedAt,
-      parserVersion,
+      PARSER_VERSION,
     );
   db.prepare(
     'UPDATE manifest_state SET checked_at = ?, failure_code = NULL, failure_at = NULL WHERE id = 1',
@@ -115,7 +127,7 @@ function beginStage(db: SqliteHandle, build: PackageBuild): Work {
     db
       .prepare(`INSERT INTO generations(filename,last_modified,size_bytes,parser_version)
     VALUES (?,?,?,?)`)
-      .run(build.filename, build.lastModified, build.sizeBytes, parserVersion).lastInsertRowid,
+      .run(build.filename, build.lastModified, build.sizeBytes, PARSER_VERSION).lastInsertRowid,
   );
   return { build, generation, token };
 }
@@ -204,18 +216,14 @@ export const mirror = defineMirror({
       const retired = missing
         .filter((previous) => replaces(build, previous.filename))
         .map((previous) => previous.filename);
+      const record = {
+        filename: build.filename,
+        last_modified: build.lastModified,
+        size_bytes: build.sizeBytes,
+      };
       const ready = readyPackage.get(build.filename);
       if (ready && !retired.length) {
-        yield {
-          records: [
-            {
-              filename: build.filename,
-              last_modified: build.lastModified,
-              size_bytes: build.sizeBytes,
-            },
-          ],
-          cursor: build.filename,
-        };
+        yield { records: [record], cursor: build.filename };
         continue;
       }
       try {
@@ -242,18 +250,7 @@ export const mirror = defineMirror({
             });
           } catch (error) {
             signal.throwIfAborted();
-            if (
-              error instanceof MirrorFailure &&
-              [
-                'invalid_archive',
-                'missing_tar_terminator',
-                'invalid_archive_member',
-                'duplicate_archive_member',
-                'invalid_archive_directory',
-                'invalid_document',
-                'empty_archive',
-              ].includes(error.code)
-            ) {
+            if (error instanceof MirrorFailure && corruptArchive.has(error.code)) {
               fenced(db, signal, () => rmSync(path, { force: true }));
             }
             throw error;
@@ -278,21 +275,8 @@ export const mirror = defineMirror({
             .run(build.filename),
         );
         db.exec('PRAGMA wal_checkpoint(PASSIVE)');
-        if (partial) {
-          const path = partial;
-          fenced(db, signal, () => rmSync(path, { force: true }));
-        }
-        yield {
-          records: [
-            {
-              filename: build.filename,
-              last_modified: build.lastModified,
-              size_bytes: build.sizeBytes,
-            },
-          ],
-          tombstones: retired,
-          cursor: build.filename,
-        };
+        if (partial) fenced(db, signal, () => rmSync(partial, { force: true }));
+        yield { records: [record], tombstones: retired, cursor: build.filename };
       } catch (error) {
         fenced(db, signal, () =>
           db

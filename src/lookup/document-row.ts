@@ -22,6 +22,23 @@ export interface DocumentRow {
 }
 
 export const editionSchema = z.enum(['consolidated', 'promulgated']);
+export const statusBasisSchema = z
+  .enum(['consolidated_commencement', 'announcement_commencement'])
+  .describe('Publication context of the commencement evidence.');
+export const ministriesSchema = z
+  .array(z.string())
+  .optional()
+  .describe(
+    'Individual issuing ministries as published. Omitted until an older build is refreshed.',
+  );
+
+/** Describe the commencement evidence for the record's edition. */
+export function statusBasisFor(
+  edition: ParsedDocument['edition'],
+): z.infer<typeof statusBasisSchema> {
+  return edition === 'promulgated' ? 'announcement_commencement' : 'consolidated_commencement';
+}
+
 export const kindSchema = z.enum([
   'law',
   'central_regulation',

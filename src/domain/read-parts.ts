@@ -12,7 +12,7 @@ import type {
   PartStep,
   SourceLink,
 } from './document.js';
-import { normalizePartLabel } from './identity.js';
+import { languageTag, normalizePartLabel } from './identity.js';
 import { markdownRenderer } from './render-markdown.js';
 import {
   attr,
@@ -59,16 +59,6 @@ function stepFor(element: Element, ledd: number): PartStep | undefined {
   return undefined;
 }
 
-/** Validates and normalizes BCP 47 tags while leaving malformed evidence sparse. */
-export function languageTag(value?: string): string | undefined {
-  if (!value) return undefined;
-  try {
-    return Intl.getCanonicalLocales(value)[0];
-  } catch {
-    return undefined;
-  }
-}
-
 /** Reads ordered source parts and extracts their attached gazette and amendment evidence. */
 export function readParts(
   root: Element,
@@ -104,6 +94,7 @@ export function readParts(
     section?: string,
     parentLanguage?: string,
     ownStep = false,
+    numberedParagraph?: number,
   ) => {
     const kind = kindOf(element);
     const label = attr(element, 'data-name');
@@ -147,6 +138,7 @@ export function readParts(
     );
     const outside = sourcePath.length ? [] : outsideNotes;
     const links = [...branchLinks(element), ...outside.flatMap(branchLinks)];
+    const text = [sourceText(element), ...outside.map(sourceText)].filter(Boolean).join(' ');
     const part: DocumentPart = {
       sourcePath,
       chapterPath,
@@ -154,8 +146,12 @@ export function readParts(
       state,
       tail: ownStep ? tail : [],
       markdown: [markdown(element), ...outside.map(markdown)].filter(Boolean).join('\n\n'),
-      text: [sourceText(element), ...outside.map(sourceText)].filter(Boolean).join(' '),
+      text,
       links,
+      ...(numberedParagraph !== undefined &&
+        text.startsWith(`(${numberedParagraph})`) && {
+          numberedLedd: true as const,
+        }),
       ...(footnotes.length > 0 && { footnotes }),
       ...(label && labelKey && { label, labelKey }),
       ...(elementId && { elementId }),
@@ -213,6 +209,7 @@ export function readParts(
               move: { from: target, to: destination },
               raw,
               sourcePath,
+              ...(part.commencement && { commencement: part.commencement }),
             });
           }
           continue;
@@ -228,6 +225,7 @@ export function readParts(
           type: 'structured_target',
           raw,
           sourcePath,
+          ...(part.commencement && { commencement: part.commencement }),
         });
       }
     }
@@ -270,6 +268,11 @@ export function readParts(
         if (hasClass(child, 'legalP')) ledd += 1;
         const step = stepFor(child, ledd);
         const childTail = kindOf(child) !== 'block' ? [] : step ? [...tail, step] : tail;
+        // The same Lovdata class also marks list items. A direct printed (N) supplies the evidence.
+        const numberedParagraph =
+          kind === 'provision' && step?.kind === 'nr' && hasClass(child, 'numberedLegalP')
+            ? step.value
+            : undefined;
         visit(
           child,
           [...sourcePath, ordinal++],
@@ -279,6 +282,7 @@ export function readParts(
           ownSection,
           language,
           Boolean(step),
+          numberedParagraph,
         );
       } else {
         inline.push(child);

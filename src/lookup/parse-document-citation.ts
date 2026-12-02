@@ -1,24 +1,17 @@
 /** @fileoverview Decode source citations without making network requests. @module lookup/parse-document-citation */
 
-import type { DocumentBase, DocumentEdition, PartLocator } from '../domain/document.js';
+import { months } from '../domain/commencement.js';
+import {
+  type DocumentBase,
+  type DocumentEdition,
+  documentBases,
+  type PartLocator,
+} from '../domain/document.js';
 import { normalizeAlias, normalizeRefId } from '../domain/identity.js';
 import { parsePartLocator } from './parse-part-locator.js';
 
 const bases = /^(NL|SF|DEL|INS|STV|LTII|LTI)\/(?:lov|forskrift)\/.+$/i;
-const months = [
-  'januar',
-  'februar',
-  'mars',
-  'april',
-  'mai',
-  'juni',
-  'juli',
-  'august',
-  'september',
-  'oktober',
-  'november',
-  'desember',
-];
+const dateCodePattern = /^(LOV|FOR)-(\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?)$/iu;
 
 export type Citation = (
   | { type: 'record'; key: string }
@@ -27,19 +20,12 @@ export type Citation = (
   | { type: 'journal'; key: string; edition: 'promulgated' }
   | { type: 'alias'; key: string }
   | { type: 'invalid' }
-) & { provision?: PartLocator | undefined };
+) & { provision?: PartLocator | undefined; unparsedPart?: string | undefined };
 
 function identity(value: string): Citation | undefined {
-  const base = bases.exec(value)?.[1]?.toUpperCase();
-  if (
-    base === 'NL' ||
-    base === 'SF' ||
-    base === 'DEL' ||
-    base === 'INS' ||
-    base === 'STV' ||
-    base === 'LTI' ||
-    base === 'LTII'
-  ) {
+  const prefix = bases.exec(value)?.[1]?.toUpperCase();
+  const base = documentBases.find((name) => name === prefix);
+  if (base) {
     const refId = normalizeRefId(value.slice(base.length + 1));
     return refId
       ? {
@@ -71,11 +57,14 @@ function provisionStart(value: string): number | undefined {
 
 /** Parse supported Lovdata source URLs, published IDs, date citations and exact aliases. */
 export function parseDocumentCitation(source: string): Citation {
-  const value = source.trim().normalize('NFC');
+  const textInput = source.trim().normalize('NFC');
+  const value = /^(?:www\.)?lovdata\.no(?=\/|#|$)/i.test(textInput)
+    ? `https://${textInput}`
+    : textInput;
   if (value.startsWith('norlaw:')) return { type: 'record', key: value };
 
   const rooted = /^\/(?:dokument|eli|lov|forskrift)\//i.test(value);
-  if (rooted || /^https?:|^\/\//i.test(value)) {
+  if (rooted || /^https?:|^\/\/|^(?:[\w-]+\.)+[\w-]+\//i.test(value)) {
     if (!rooted && !/^https:\/\/(?:www\.)?lovdata\.no(?:\/|#|$)/i.test(value)) {
       return { type: 'invalid' };
     }
@@ -100,21 +89,25 @@ export function parseDocumentCitation(source: string): Citation {
     }
   }
 
-  const section = provisionStart(value);
+  const separator = value.indexOf('-§');
+  const inline = separator >= 0 && dateCodePattern.test(value.slice(0, separator));
+  const section = inline ? separator : provisionStart(value);
   const text = section === undefined ? value : value.slice(0, section);
-  const provision = section === undefined ? undefined : parsePartLocator(value.slice(section));
-  if (section !== undefined && !provision) return { type: 'invalid' };
+  const part =
+    section === undefined ? undefined : value.slice(inline ? section + 1 : section).trim();
+  const provision = part && parsePartLocator(part);
+  const locator = provision ? { provision } : part ? { unparsedPart: part } : {};
   const direct = identity(text);
-  if (direct) return { ...direct, provision };
-  const dateCode = /^(LOV|FOR)-(\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?)$/iu.exec(text);
+  if (direct) return { ...direct, ...locator };
+  const dateCode = dateCodePattern.exec(text);
   if (dateCode) {
     const key = normalizeRefId(
       (dateCode[1]?.toUpperCase() === 'LOV' ? 'lov/' : 'forskrift/') + dateCode[2],
     );
-    return key ? { type: 'ref', key, provision } : { type: 'invalid' };
+    return key ? { type: 'ref', key, ...locator } : { type: 'invalid' };
   }
   if (/^\d{4}-\d{4}$/.test(text))
-    return { type: 'journal', key: text, edition: 'promulgated', provision };
+    return { type: 'journal', key: text, edition: 'promulgated', ...locator };
   const long =
     /^(lov|forskrift)\s+(\d{1,2})\.?\s+([\p{L}]+)\s+(\d{4})(?:\s+nr\.\s*(\d+))?(?:$|\s|:)/iu.exec(
       text,
@@ -126,8 +119,8 @@ export function parseDocumentCitation(source: string): Citation {
     const key = normalizeRefId(
       `${long[1]}/${long[4]}-${String(month).padStart(2, '0')}-${long[2]?.padStart(2, '0')}${long[5] ? `-${long[5]}` : ''}`,
     );
-    return key ? { type: 'ref', key, provision } : { type: 'invalid' };
+    return key ? { type: 'ref', key, ...locator } : { type: 'invalid' };
   }
   const key = normalizeAlias(text);
-  return key ? { type: 'alias', key, provision } : { type: 'invalid' };
+  return key ? { type: 'alias', key, ...locator } : { type: 'invalid' };
 }

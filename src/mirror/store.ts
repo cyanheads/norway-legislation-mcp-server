@@ -3,7 +3,6 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { sqliteMirrorStore } from '@cyanheads/mcp-ts-core/mirror';
-import { PARSER_VERSION } from '../domain/document.js';
 
 const name = 'norway-legislation-mcp-server';
 const defaultDirectory =
@@ -18,16 +17,13 @@ export const mirrorDirectory = resolve(
   process.env.NORLAW_MIRROR_DIR || join(defaultDirectory, name),
 );
 
-/** Increment when parser behavior changes in a way that invalidates cached rows or selectors. */
-export const parserVersion = PARSER_VERSION;
-
 /** Shared store schema and framework lease. */
 export const store = sqliteMirrorStore({
   path: join(mirrorDirectory, 'legislation.sqlite'),
   table: 'package_sync',
   primaryKey: 'filename',
   columns: { filename: 'TEXT', last_modified: 'TEXT', size_bytes: 'INTEGER' },
-  version: 1,
+  version: 2,
   migrations: [
     {
       version: 1,
@@ -138,6 +134,18 @@ export const store = sqliteMirrorStore({
             VALUES ('delete',old.id,old.title,old.heading,old.body);
         END;
       `);
+      },
+    },
+    {
+      version: 2,
+      up(db) {
+        db.exec(`
+          CREATE TABLE document_ministries (
+            doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(doc_id,key)
+          );
+          CREATE INDEX document_ministries_reverse ON document_ministries(key,doc_id);
+        `);
       },
     },
   ],

@@ -3,6 +3,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -104,12 +105,102 @@ describe('before the first package is available', () => {
 describe('with active source packages', () => {
   beforeAll(seedMirror);
 
+  it('declares the reasons callers receive and renders their recovery guidance', async () => {
+    const mirror = 'mirror_not_ready';
+    const readReasons = [
+      mirror,
+      'source_record_required',
+      'edition_mismatch',
+      'conflicting_citation_part',
+    ];
+    for (const [definition, reasons] of [
+      [getDocument, [...readReasons, 'reversed_section_range', 'invalid_section_range']],
+      [getProvision, readReasons],
+      [searchText, [mirror, 'incompatible_filters', 'invalid_fts_query']],
+      [searchDocuments, [mirror, 'incompatible_filters', 'empty_terms', 'invalid_celex']],
+      [findRegulations, [mirror, 'incompatible_filters']],
+      [listAmendments, [mirror]],
+    ] as const) {
+      expect(definition.errors?.map(({ reason }) => reason)).toEqual(
+        expect.arrayContaining([...reasons]),
+      );
+    }
+    const doc = getDocument.output.parse(
+      success(await runToolContract(getDocument, { document: act })),
+    ).document;
+    if (!doc) throw new Error('Expected a published law');
+    const path = { sourcePath: [0], build: doc.build };
+    for (const [result, reason] of [
+      [await runToolContract(getDocument, { document: act, part: path }), 'source_record_required'],
+      [
+        await runToolContract(getProvision, { document: act, provisions: [path] }),
+        'source_record_required',
+      ],
+      [
+        await runToolContract(getDocument, { document: doc.recordId, edition: 'promulgated' }),
+        'edition_mismatch',
+      ],
+      [
+        await runToolContract(getProvision, {
+          document: `NL/${act}`,
+          edition: 'promulgated',
+          provisions: ['§ 1'],
+        }),
+        'edition_mismatch',
+      ],
+      [
+        await runToolContract(getDocument, { document: `${act} § 1`, part: '§ 2' }),
+        'conflicting_citation_part',
+      ],
+      [
+        await runToolContract(getDocument, { document: act, part: '§ 2 til § 1' }),
+        'reversed_section_range',
+      ],
+      [
+        await runToolContract(getDocument, {
+          document: act,
+          part: {
+            from: { label: '§ 1', tail: [{ kind: 'ledd', value: 2 }] },
+            to: { label: '§ 2' },
+          },
+        }),
+        'invalid_section_range',
+      ],
+      [await runToolContract(searchDocuments, { celex: 'bad' }), 'invalid_celex'],
+      [await runToolContract(searchDocuments, { query: '!!!' }), 'empty_terms'],
+      [
+        await runToolContract(findRegulations, { document: act, kinds: ['law'] }),
+        'incompatible_filters',
+      ],
+      [await runToolContract(searchText, { query: '"skjærgård' }), 'invalid_fts_query'],
+    ] as const) {
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason,
+            recovery: { hint: expect.any(String) },
+            ...(reason === 'edition_mismatch' && { requiredEdition: 'consolidated' }),
+          },
+        },
+      });
+      expect(resultText(result)).toContain(reason);
+      const { error } = z
+        .object({
+          error: z.object({ data: z.object({ recovery: z.object({ hint: z.string() }) }) }),
+        })
+        .parse(result.structuredContent);
+      expect(resultText(result).replaceAll('\\', '')).toContain(error.data.recovery.hint);
+    }
+  });
+
   it('reads the ordered outline and inclusive sibling range', async () => {
     const outline = getDocument.output.parse(
       success(
         await runToolContract(getDocument, {
           document: 'Prøvearkivloven',
           language: '',
+          outline: 'full',
         }),
       ),
     );
@@ -122,7 +213,9 @@ describe('with active source packages', () => {
     expect(outline.outline?.find((node) => node.kind === 'group')).toMatchObject({
       sectionBounds: { first: '§ 1', last: '§ 3' },
     });
-    expect(outline.outline?.some(({ locator }) => locator.sourcePath.length > 2)).toBe(true);
+    expect(
+      outline.outline?.some((node) => 'locator' in node && node.locator.sourcePath.length > 2),
+    ).toBe(true);
 
     const range = getDocument.output.parse(
       success(
@@ -145,7 +238,8 @@ describe('with active source packages', () => {
     expect(view.view).toBe('outline');
     expect(view.markdown).toBeUndefined();
     const document = view.document?.recordId;
-    const locator = view.outline?.find(({ label }) => label === '§ 3')?.locator;
+    const node = view.outline?.find(({ label }) => label === '§ 3');
+    const locator = node && 'locator' in node ? node.locator : undefined;
     if (!document || !locator)
       throw new Error('Oversized outline must include an exact record and locator');
     const read = getProvision.output.parse(
@@ -177,13 +271,6 @@ describe('with active source packages', () => {
       await runToolContract(getProvision, { document: act, provisions: [locator] }),
       'recordId',
       JsonRpcErrorCode.ValidationError,
-    );
-    invalid(
-      await runToolContract(getProvision, {
-        document: act,
-        provisions: Array<string>(11).fill('§ 1'),
-      }),
-      /10|provisions/,
     );
   });
 
@@ -220,10 +307,6 @@ describe('with active source packages', () => {
         },
       ],
     });
-    invalid(
-      await runToolContract(lookupCitation, { citations: Array<string>(26).fill(act) }),
-      /25|citations/,
-    );
   });
 
   it('reads a nested subdivision and keeps a parallel future provision addressable', async () => {
@@ -444,6 +527,34 @@ describe('with active source packages', () => {
         }),
       ),
     ).toMatchObject({ total: 1, items: [] });
+  });
+
+  it('follows only direct legal bases for a regulation or delegation authority', async () => {
+    const delegation = 'forskrift/2021-02-01-2';
+    for (const [authority, child, section] of [
+      [regulation, delegation, '§ 2'],
+      [delegation, regulation, undefined],
+    ] as const) {
+      const response = success(
+        await runToolContract(findRegulations, { document: authority, section }),
+      );
+      expect(response).toMatchObject({
+        act: { refId: authority },
+        total: 1,
+        items: [
+          {
+            document: { refId: child },
+            paths: [{ type: 'direct', url: expect.stringContaining(authority) }],
+          },
+        ],
+      });
+    }
+    expect(
+      success(await runToolContract(findRegulations, { document: regulation, section: '§ 99' })),
+    ).toMatchObject({ act: { refId: regulation }, total: 0, items: [] });
+    expect(
+      success(await runToolContract(findRegulations, { document: `LTI/${amendment}` })),
+    ).toMatchObject({ act: { refId: amendment, edition: 'promulgated' }, items: [] });
   });
 
   it('keeps document and part amendment evidence distinct within one amending act', async () => {

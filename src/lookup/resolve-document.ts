@@ -1,8 +1,11 @@
 /** @fileoverview Exact document and citation resolution within one active mirror snapshot. @module lookup/resolve-document */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import type { DocumentEdition, PartLocator } from '../domain/document.js';
+import { languageTag } from '../domain/identity.js';
 import type { Freshness } from '../mirror/legislation-mirror.js';
+import { MirrorFailure, type PackageFamily, packageScope } from '../mirror/source.js';
 import type { DocumentRow } from './document-row.js';
 import { type Citation, parseDocumentCitation } from './parse-document-citation.js';
 
@@ -12,6 +15,7 @@ export type DocumentResolution =
       document: DocumentRow;
       alternatives: DocumentRow[];
       provision?: PartLocator | undefined;
+      unparsedPart?: string | undefined;
     }
   | {
       found: false;
@@ -140,9 +144,7 @@ export function resolveDocument(
       notice: 'Choose a returned recordId for an available edition.',
     };
   }
-  const language = options?.language
-    ? Intl.getCanonicalLocales(options.language)[0]?.toLowerCase()
-    : undefined;
+  const language = languageTag(options?.language)?.toLowerCase();
   if (language) {
     const matching = eligible.filter((row) => row.language?.toLowerCase() === language);
     if (!matching.length) {
@@ -184,6 +186,7 @@ export function resolveDocument(
     document: row,
     alternatives: [...alternatives.values()],
     provision: citation.provision,
+    unparsedPart: citation.unparsedPart,
   };
 }
 
@@ -192,7 +195,7 @@ export function citationFamilies(
   citation: Citation,
   edition?: DocumentEdition,
   crossEdition = false,
-): ('laws' | 'central' | 'gazette1' | 'gazette2')[] {
+): PackageFamily[] {
   if (citation.type === 'record') {
     const filename = recordFilename(citation.key);
     if (filename?.startsWith('gjeldende-lover')) return ['laws'];
@@ -209,21 +212,43 @@ export function citationFamilies(
   if (citation.type === 'journal') return ['gazette1', 'gazette2'];
   const law = citation.type === 'ref' && citation.key.startsWith('lov/');
   const regulation = citation.type === 'ref' && citation.key.startsWith('forskrift/');
-  const consolidated = law
-    ? ['laws' as const]
+  const consolidated: PackageFamily[] = law
+    ? ['laws']
     : regulation
-      ? ['central' as const]
-      : ['laws' as const, 'central' as const];
-  const gazette = law ? ['gazette1' as const] : ['gazette1' as const, 'gazette2' as const];
+      ? ['central']
+      : ['laws', 'central'];
+  const gazette: PackageFamily[] = law ? ['gazette1'] : ['gazette1', 'gazette2'];
   if (edition === 'promulgated') return gazette;
   if (edition === 'consolidated' || !crossEdition) return consolidated;
   return [...consolidated, ...gazette];
 }
 
+const recordIdentityTuple = z.tuple([z.string().min(1), z.string().min(1)]);
+
 function recordFilename(key: string): string | undefined {
-  const payload = Buffer.from(key.slice('norlaw:'.length), 'base64url').toString('utf8');
-  const match = /^\["([a-z0-9.-]+)","/i.exec(payload);
-  return match?.[1];
+  const encoded = key.slice('norlaw:'.length);
+  const payload = Buffer.from(encoded, 'base64url').toString('utf8');
+  if (Buffer.from(payload, 'utf8').toString('base64url') !== encoded) return undefined;
+  try {
+    const tuple = recordIdentityTuple.safeParse(JSON.parse(payload));
+    return tuple.success && JSON.stringify(tuple.data) === payload ? tuple.data[0] : undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+
+/** Report an exact record's absent archive only for a supported package identity. */
+export function missingRecordArchive(freshness: Freshness, citation: Citation): string | undefined {
+  if (citation.type !== 'record') return undefined;
+  const filename = recordFilename(citation.key);
+  if (!filename || freshness.packages.some((pkg) => pkg.filename === filename)) return undefined;
+  try {
+    return packageScope(filename) ? filename : undefined;
+  } catch (error) {
+    if (error instanceof MirrorFailure && error.code === 'invalid_manifest_range') return undefined;
+    throw error;
+  }
 }
 
 /** A known exact record names only its source archive, even if sibling archives are still building. */

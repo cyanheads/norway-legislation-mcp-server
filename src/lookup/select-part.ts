@@ -50,19 +50,22 @@ function sameTail(a: PartStep[], b: PartStep[]): boolean {
   );
 }
 
+const roman = new Map([
+  ['I', 1],
+  ['V', 5],
+  ['X', 10],
+  ['L', 50],
+  ['C', 100],
+  ['D', 500],
+  ['M', 1000],
+]);
+
+const groupNumeral = /^(kap|del|vedlegg)([IVXLCDM]+|\d+)$/;
+
 function groupKey(label: string): string {
   const normalized = normalizePartLabel(label).replace(/^§/, '');
-  const match = /^(kap|del|vedlegg)([IVXLCDM]+|\d+)$/.exec(normalized);
+  const match = groupNumeral.exec(normalized);
   if (!match?.[2]) return normalized;
-  const roman = new Map([
-    ['I', 1],
-    ['V', 5],
-    ['X', 10],
-    ['L', 50],
-    ['C', 100],
-    ['D', 500],
-    ['M', 1000],
-  ]);
   let largest = 0;
   let sum = 0;
   for (const letter of [...match[2]].reverse()) {
@@ -93,10 +96,10 @@ export function documentParts(db: SqliteHandle, doc: DocumentRow): Part[] {
 }
 
 function matchesLabel(part: Part, label: string): boolean {
-  if (!part.labelKey && !part.label) return false;
-  const key = groupKey(part.labelKey ?? part.label ?? '');
-  if (key === label) return true;
-  return /^a\d/.test(label) && key.split('/').at(-1) === label;
+  const source = part.labelKey ?? part.label;
+  if (!source) return false;
+  const key = groupKey(source);
+  return key === label || (/^a\d/.test(label) && key.split('/').at(-1) === label);
 }
 
 /** Resolve a source XPath equivalent or a legal label plus explicit subdivision path. */
@@ -127,7 +130,7 @@ export function selectPart(
   }
   const label = groupKey(query.label);
   const path = query.chapterPath?.map(groupKey);
-  const anchors = parts.filter(
+  let anchors = parts.filter(
     (part) =>
       (query.elementId
         ? (part.elementId === query.elementId || part.absoluteAddress === query.elementId) &&
@@ -135,21 +138,47 @@ export function selectPart(
         : (part.kind === 'group' || part.kind === 'provision') && matchesLabel(part, label)) &&
       (!path || equal(part.chapterPath.map(groupKey), path)),
   );
+  if (query.chapterPath && anchors.length > 1) {
+    const authoredPath = query.chapterPath.map(normalizePartLabel);
+    const samePath = anchors.filter((part) => equal(part.chapterPath, authoredPath));
+    if (samePath.length) anchors = samePath;
+  }
+  const authoredLabel = normalizePartLabel(query.label);
+  if (groupNumeral.test(authoredLabel) && anchors.length > 1) {
+    const sameLabel = anchors.filter((part) => part.labelKey === authoredLabel);
+    if (sameLabel.length) anchors = sameLabel;
+  }
   if (!query.tail?.length) return choosePart(anchors);
   const tail = query.tail;
-  const descendants = (steps: PartStep[]) =>
-    anchors.flatMap((anchor) =>
-      parts.filter(
+  const descendants = (steps: PartStep[]) => {
+    const first = steps[0];
+    return anchors.flatMap((anchor) => {
+      const nested = parts.filter(
         (part) =>
           part.sourcePath.length > anchor.sourcePath.length &&
-          withinPath(part.sourcePath, anchor.sourcePath) &&
-          sameTail(part.tail, steps),
-      ),
-    );
+          withinPath(part.sourcePath, anchor.sourcePath),
+      );
+      const exact = nested.filter((part) => sameTail(part.tail, steps));
+      if (exact.length || anchor.kind !== 'provision' || first?.kind !== 'ledd') return exact;
+      const children = nested.filter((part) => part.parentId === anchor.id);
+      if (children.some((part) => part.tail[0]?.kind === 'ledd')) return [];
+      const numbered = { kind: 'nr', value: first.value } as const;
+      const printed = children.filter(
+        (part) => part.numberedLedd && sameTail(part.tail, [numbered]),
+      );
+      const authoredSteps = [numbered, ...steps.slice(1)];
+      return nested.filter(
+        (part) =>
+          sameTail(part.tail, authoredSteps) &&
+          printed.some((paragraph) => withinPath(part.sourcePath, paragraph.sourcePath)),
+      );
+    });
+  };
   const exact = descendants(tail);
-  if (exact.length) return choosePart(exact);
+  if (exact.length) return choosePart(exact, tail);
   if (tail.at(-1)?.kind === 'setning') {
-    const parent = choosePart(tail.length === 1 ? anchors : descendants(tail.slice(0, -1)));
+    const parentTail = tail.slice(0, -1);
+    const parent = choosePart(parentTail.length ? descendants(parentTail) : anchors, parentTail);
     if (parent.kind === 'found') return { kind: 'unverified_address', part: parent.part };
     if (parent.kind === 'ambiguous') return parent;
   }
@@ -167,9 +196,11 @@ function sameBuild(doc: DocumentRow, build: SourcePartLocator['build']): boolean
   );
 }
 
-function choosePart(parts: Part[]): PartSelection {
+function choosePart(parts: Part[], requestedTail?: PartStep[]): PartSelection {
   const addressKeys = new Set(
-    parts.map((part) => JSON.stringify([part.labelKey, part.chapterPath, part.tail])),
+    parts.map((part) =>
+      JSON.stringify([part.labelKey, part.chapterPath, requestedTail ?? part.tail]),
+    ),
   );
   if (addressKeys.size > 1) return { kind: 'ambiguous', candidates: parts };
   const current = parts.filter((part) => part.state === 'current');
@@ -206,6 +237,7 @@ export function checkCitationPart(
     if (!same)
       throw validationError(
         'The supplied part conflicts with the provision embedded in the document citation.',
+        { reason: 'conflicting_citation_part' },
       );
     return selector;
   }

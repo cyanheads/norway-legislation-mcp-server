@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { PARSER_VERSION } from '@/domain/document.js';
 import { parseDocument } from '@/domain/parse-document.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'norlaw-source-evidence-'));
 vi.stubEnv('NORLAW_MIRROR_DIR', directory);
 const [
-  { store, parserVersion },
+  { store },
   { documentWriter },
   { searchText },
   { listAmendments },
@@ -43,7 +44,7 @@ beforeAll(async () => {
         .prepare(
           'INSERT INTO generations(filename,last_modified,size_bytes,built_at,parser_version) VALUES (?,?,512,?,?)',
         )
-        .run(filename, build, build, parserVersion).lastInsertRowid,
+        .run(filename, build, build, PARSER_VERSION).lastInsertRowid,
     );
     const write = documentWriter(db);
     write(
@@ -273,17 +274,15 @@ it('resolves unqualified Constitution aliases in their published standards and p
       };
     }),
   );
-  const invalid = await runToolContract(lookupCitation, {
-    citations: Array<string>(26).fill(citations[0] ?? ''),
-  });
-  expect(invalid.isError).toBe(true);
-  expect(invalid.structuredContent).toMatchObject({
-    error: { code: JsonRpcErrorCode.InvalidParams },
-  });
-  expect(invalid.content).toContainEqual({
-    type: 'text',
-    text: expect.stringContaining('citations'),
-  });
+  const batch = lookupCitation.output.parse(
+    payload(
+      await runToolContract(lookupCitation, {
+        citations: [...Array<string>(25).fill('Grunnloven § 100'), 'Grunnlova § 100'],
+      }),
+    ),
+  );
+  expect(batch.results).toHaveLength(25);
+  expect(batch.deferred).toEqual(['Grunnlova § 100']);
 });
 
 afterAll(async () => {

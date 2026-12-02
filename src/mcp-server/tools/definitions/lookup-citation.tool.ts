@@ -2,13 +2,27 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { documentSummary, editionSchema, summarySchema } from '../../../lookup/document-row.js';
+import { unparsedPartNotice } from '../../../lookup/document-view.js';
 import { documentInput } from '../../../lookup/lookup-input.js';
 import { parseDocumentCitation } from '../../../lookup/parse-document-citation.js';
 import { partCitationSchema, partLocatorSchema } from '../../../lookup/part-schema.js';
-import { citationFamilies, resolveDocument } from '../../../lookup/resolve-document.js';
+import {
+  citationFamilies,
+  citationFreshness,
+  missingRecordArchive,
+  resolveDocument,
+} from '../../../lookup/resolve-document.js';
 import { citePart, documentParts, selectPart } from '../../../lookup/select-part.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
+import { readOnly } from '../../../search/filters.js';
 import { formatResult, resultContext, resultFields } from '../../../shared/result.js';
+
+const citationBatchLimit = 25;
+const citationInput = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim().length > 0)
+  .describe('One Lovdata citation, identifier, or alias.');
 
 const citationResult = z
   .object({
@@ -34,6 +48,10 @@ const citationResult = z
       .enum(['unparsed', 'unmatched'])
       .optional()
       .describe('Whether the source spelling failed parsing or identified no available record.'),
+    reason: z
+      .literal('mirror_not_ready')
+      .optional()
+      .describe('No package that could contain the unmatched citation has a readable build.'),
     notice: z.string().optional().describe('How to recover from an unresolved citation.'),
     provision: partLocatorSchema
       .optional()
@@ -42,9 +60,9 @@ const citationResult = z
       .optional()
       .describe('Exact source selector and citation for a verified part of the resolved record.'),
     availability: z
-      .enum(['found', 'not_found', 'ambiguous'])
+      .enum(['found', 'not_found', 'ambiguous', 'unparsed'])
       .optional()
-      .describe('Verification outcome for the parsed provision.'),
+      .describe('Verification or parsing outcome for the embedded part.'),
     partCandidates: z
       .array(partCitationSchema)
       .optional()
@@ -58,20 +76,10 @@ const citationResult = z
 export const lookupCitation = tool('norlaw_lookup_citation', {
   title: 'Look up Norwegian legislation citations',
   description:
-    'Resolve up to 25 exact legislation citations in request order. Accepts returned recordIds, Lovdata source URLs and ELI, published IDs, Norwegian date citations, gazette journal numbers, and exact titles or abbreviations. Omit edition to prefer consolidated text where available. Verified provisions include build-bound locators for norlaw_get_provision.',
-  annotations: { readOnlyHint: true },
+    'Resolve exact legislation citations in request order, processing up to 25 per call. Accepts recordIds, Lovdata URLs and ELI, published IDs, Norwegian date citations, gazette journal numbers, and exact titles or abbreviations. Omit edition to prefer consolidated text. Verified provisions include build-bound locators for norlaw_get_provision.',
+  annotations: readOnly,
   input: z.strictObject({
-    citations: z
-      .array(
-        z
-          .string()
-          .min(1)
-          .refine((value) => value.trim().length > 0)
-          .describe('One Lovdata citation, identifier, or alias.'),
-      )
-      .min(1)
-      .max(25)
-      .describe('Citations in the order to resolve them.'),
+    citations: z.array(citationInput).min(1).describe('Citations in the order to resolve them.'),
     language: documentInput.language,
     edition: documentInput.edition.describe(
       'Explicit edition filter. Omit to prefer consolidated records and allow promulgated-only matches.',
@@ -80,7 +88,14 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
   output: z.object({
     ...resultFields,
     results: z.array(citationResult).describe('Independent resolutions, in request order.'),
+    deferred: z
+      .array(citationInput)
+      .optional()
+      .describe('Unprocessed citations to submit with the same edition and language.'),
   }),
+  enrichment: {
+    notice: z.string().optional().describe('Guidance for continuing a deferred citation batch.'),
+  },
   errors: [
     {
       reason: 'mirror_not_ready',
@@ -92,28 +107,57 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
   ],
   handler(input, ctx) {
     return withMirrorSnapshot((db, freshness) => {
-      const families = [
-        ...new Set(
-          input.citations.flatMap((value) =>
-            citationFamilies(parseDocumentCitation(value), input.edition, true),
-          ),
-        ),
-      ];
-      const context = resultContext(freshness, families);
-      const results = input.citations.map((citation): z.infer<typeof citationResult> => {
+      const pending = input.citations.slice(0, citationBatchLimit).map((citation) => {
+        const parsed = parseDocumentCitation(citation);
+        const families = citationFamilies(parsed, input.edition, true);
+        const scoped = citationFreshness(freshness, parsed);
+        const packages = scoped.packages.filter((packageState) =>
+          families.includes(packageState.family),
+        );
+        return {
+          citation,
+          families,
+          freshness: { ...scoped, packages },
+          unadvertised: missingRecordArchive(freshness, parsed),
+        };
+      });
+      const families = [...new Set(pending.flatMap((item) => item.families))];
+      const scopedPackages = new Set(pending.flatMap((item) => item.freshness.packages));
+      const packages = freshness.packages.filter((packageState) =>
+        scopedPackages.has(packageState),
+      );
+      const context = resultContext({ ...freshness, packages }, families);
+      const incomplete = new Set(context.coverage.incomplete);
+      const results = pending.map((item): z.infer<typeof citationResult> => {
         ctx.signal.throwIfAborted();
+        const { citation } = item;
         const resolution = resolveDocument(db, citation, { ...input, crossEdition: true });
         if (!resolution.found) {
+          const missingArchive = resolution.match === 'unmatched' ? item.unadvertised : undefined;
+          if (missingArchive) incomplete.add(missingArchive);
+          const unavailable =
+            !missingArchive &&
+            resolution.match === 'unmatched' &&
+            !item.freshness.packages.some((packageState) => packageState.active);
+          let notice = resolution.notice;
+          if (missingArchive) {
+            notice = `The exact record's archive ${missingArchive} is absent from the mirror. Resolve again by logical citation or inspect norlaw_list_reference with topic freshness.`;
+          } else if (unavailable) {
+            const missing = resultContext(item.freshness, item.families, 'reference').coverage
+              .incomplete;
+            notice = `No readable build for ${missing.join(', ')}. Check norlaw_list_reference with topic freshness, then retry this citation.`;
+          }
           return {
             citation,
             outcome: resolution.reason,
             candidates: resolution.candidates.map(documentSummary),
             ...(resolution.requiredEdition && { requiredEdition: resolution.requiredEdition }),
             ...(resolution.match && { match: resolution.match }),
-            notice: resolution.notice,
+            ...(unavailable && { reason: 'mirror_not_ready' as const }),
+            notice,
           };
         }
-        const { document, alternatives, provision } = resolution;
+        const { document, alternatives, provision, unparsedPart } = resolution;
         const outcome = {
           citation,
           outcome: 'found' as const,
@@ -121,6 +165,8 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
           alternatives: alternatives.map(documentSummary),
           ...(provision && { provision }),
         };
+        if (unparsedPart)
+          return { ...outcome, availability: 'unparsed', notice: unparsedPartNotice };
         if (!provision) return outcome;
         const selected = selectPart(documentParts(db, document), document, provision);
         if (selected.kind === 'found') {
@@ -145,7 +191,14 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
           }),
         };
       });
-      return { ...context, results };
+      const deferred = input.citations.slice(citationBatchLimit);
+      if (deferred.length) {
+        ctx.enrich({
+          notice: `Submit deferred with the same edition and language to continue (${deferred.length} remaining).`,
+        });
+      }
+      context.coverage.incomplete = [...incomplete];
+      return { ...context, results, ...(deferred.length && { deferred }) };
     });
   },
   format: formatResult,

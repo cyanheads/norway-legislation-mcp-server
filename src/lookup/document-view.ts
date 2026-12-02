@@ -16,6 +16,7 @@ import {
   citePart,
   type ExactSelector,
   type Part,
+  type PartSelection,
   readMarkdown,
   selectPart,
   withinPath,
@@ -29,22 +30,42 @@ export const documentPartSchema = z.union([
   ...exactSelectorSchema.options,
   partRangeSchema.describe('Inclusive range between sibling sections.'),
 ]);
-export const outlineNodeSchema = partCitationSchema
+const outlineFields = {
+  sizeBytes: z.number().int().nonnegative().describe('Complete Markdown size in UTF-8 bytes.'),
+  sectionBounds: z
+    .strictObject({
+      first: z.string().describe('First observed section label.'),
+      last: z.string().describe('Last observed section label.'),
+    })
+    .optional()
+    .describe('Observed section labels at the bounds of this node.'),
+};
+const fullOutlineNode = partCitationSchema
   .extend({
+    ...outlineFields,
     kind: z.enum(['body', 'group', 'provision', 'block']).describe('Kind of source node.'),
-    sizeBytes: z.number().int().nonnegative().describe('Complete Markdown size in UTF-8 bytes.'),
-    sectionBounds: z
-      .strictObject({
-        first: z.string().describe('First observed section label.'),
-        last: z.string().describe('Last observed section label.'),
-      })
-      .optional()
-      .describe('Observed section labels at the bounds of this node.'),
     footnotes: z
       .array(z.string())
       .describe('Standalone footnote Markdown associated with this node.'),
   })
-  .describe('One source-addressable node in the outline.');
+  .describe('An exhaustive outline node with a portable build-bound locator.');
+
+const compactOutlineNode = partCitationSchema
+  .omit({ locator: true })
+  .extend({
+    ...outlineFields,
+    kind: z.enum(['group', 'provision']).describe('Navigation node type.'),
+    sourcePath: sourcePartLocatorSchema.shape.sourcePath.describe(
+      'Path in source order. For an exact read, use document.recordId with a locator containing this sourcePath and document.build.',
+    ),
+  })
+  .describe('A compact group or labelled provision sharing the returned document build.');
+
+export const unparsedPartNotice =
+  'The document resolved, but the embedded part could not be parsed. Retry with the returned recordId and a provision selector.';
+
+export const refreshLocatorNotice =
+  'Call norlaw_get_document with outline full and without a part to obtain portable selectors for the current build.';
 
 export const viewFields = {
   view: z
@@ -55,7 +76,7 @@ export const viewFields = {
     .optional()
     .describe('Selection supplied by the caller or embedded in the citation.'),
   partReason: z
-    .enum(['not_found', 'ambiguous', 'unverified_address', 'source_build_changed'])
+    .enum(['not_found', 'ambiguous', 'unverified_address', 'source_build_changed', 'unparsed'])
     .optional()
     .describe('Why the part could not be resolved.'),
   partCandidates: z
@@ -63,10 +84,12 @@ export const viewFields = {
     .optional()
     .describe('Exact candidates or enclosing address for an unresolved part.'),
   outline: z
-    .array(outlineNodeSchema)
+    .array(
+      z.union([compactOutlineNode, fullOutlineNode]).describe('One source node in either outline.'),
+    )
     .optional()
     .describe(
-      'Source-ordered nodes with exact paths and byte sizes. A path prefix identifies an ancestor.',
+      'Source-ordered nodes. Compact rows use document.build with sourcePath. Full and selected overflow rows include the whole locator.',
     ),
   markdown: z
     .string()
@@ -90,9 +113,10 @@ const maxTextBytes = 64 * 1024;
 
 function spelledRange(value: string): { from: PartLocator; to: PartLocator } | undefined {
   const match =
-    /^(.*?)\s*(?:\btil\b|[–—])\s*(.+)$/iu.exec(value) ??
+    /^(.*?)\s*\btil\b\s*(.+)$/iu.exec(value) ??
+    /^(§+\s*.+?)\s*[-–—]\s*(§\s*.+)$/u.exec(value) ??
+    /^(.*?)\s*[–—]\s*(.+)$/u.exec(value) ??
     /^(.*?)\s+-\s+(.+)$/u.exec(value) ??
-    /^(§+\s*\S+?)\s*-\s*(§\s*.+)$/u.exec(value) ??
     /^(§§\s*\d+[a-zæøå]?)\s*-\s*(\d+[a-zæøå]?)$/iu.exec(value);
   if (!match?.[1] || !match[2]) return undefined;
   const from = parsePartLocator(match[1].replace(/^§§/, '§'));
@@ -100,7 +124,7 @@ function spelledRange(value: string): { from: PartLocator; to: PartLocator } | u
   return from && to ? { from, to } : undefined;
 }
 
-function outline(parts: Part[], doc: DocumentRow) {
+function outline(parts: Part[], doc: DocumentRow, mode: 'compact' | 'full') {
   const boundsByPath = new Map<string, { first: string; last: string }>();
   for (const part of parts) {
     if (part.kind !== 'provision' || !part.label) continue;
@@ -112,16 +136,24 @@ function outline(parts: Part[], doc: DocumentRow) {
     }
   }
   const metadata = documentMetadata(doc);
-  return parts.map((part) => {
+  const rows: NonNullable<View['outline']> = [];
+  for (const part of parts) {
+    const compactKind =
+      part.kind === 'group' || (part.kind === 'provision' && part.label) ? part.kind : undefined;
+    if (mode === 'compact' && !compactKind) continue;
     const sectionBounds = boundsByPath.get(JSON.stringify(part.sourcePath));
-    return {
-      ...citePart(doc, part, metadata),
+    const { locator, ...citation } = citePart(doc, part, metadata);
+    const fields = {
+      ...citation,
       sizeBytes: part.sizeBytes,
-      kind: part.kind,
-      footnotes: part.footnotes ?? [],
       ...(sectionBounds && { sectionBounds }),
     };
-  });
+    if (mode === 'full')
+      rows.push({ ...fields, kind: part.kind, locator, footnotes: part.footnotes ?? [] });
+    else if (compactKind)
+      rows.push({ ...fields, kind: compactKind, sourcePath: locator.sourcePath });
+  }
+  return rows;
 }
 
 /** Build a complete or overflow view without truncation or cross-group slicing. */
@@ -131,10 +163,11 @@ export function documentView(
   parts: Part[],
   part: DocumentPartInput | undefined,
   embedded?: PartLocator,
+  mode: 'compact' | 'full' = 'compact',
 ): View {
   const selector = part ?? embedded;
-  if (!selector) return { view: 'outline', outline: outline(parts, doc) };
-  const range =
+  if (!selector) return { view: 'outline', outline: outline(parts, doc, mode) };
+  let range =
     typeof selector === 'string'
       ? spelledRange(selector)
       : 'from' in selector
@@ -142,29 +175,32 @@ export function documentView(
         : undefined;
   const resolve = (input: ExactSelector) =>
     selectPart(parts, doc, checkCitationPart(parts, doc, embedded, input));
-  const first = resolve(
-    range?.from ?? (typeof selector === 'object' && 'from' in selector ? selector.from : selector),
-  );
+  const exact =
+    range && typeof selector === 'string' && /[–—]/u.test(selector) && parsePartLocator(selector)
+      ? resolve(selector)
+      : undefined;
+  if (exact && exact.kind !== 'not_found') range = undefined;
+  const unresolved = (endpoint: Exclude<PartSelection, { kind: 'found' }>): View => ({
+    part: selector,
+    partReason: endpoint.kind,
+    partCandidates:
+      endpoint.kind === 'ambiguous'
+        ? endpoint.candidates.map((node) => citePart(doc, node))
+        : endpoint.kind === 'unverified_address'
+          ? [citePart(doc, endpoint.part)]
+          : [],
+    notice:
+      endpoint.kind === 'source_build_changed'
+        ? refreshLocatorNotice
+        : 'Call norlaw_get_document without a part to see groups and labelled provisions. Use outline "full" for other source nodes.',
+  });
+  const first = range
+    ? resolve(range.from)
+    : (exact ??
+      resolve(typeof selector === 'object' && 'from' in selector ? selector.from : selector));
   const last = range ? resolve(range.to) : first;
-  for (const endpoint of [first, last]) {
-    if (endpoint.kind === 'found') continue;
-    return {
-      part: selector,
-      partReason: endpoint.kind,
-      partCandidates:
-        endpoint.kind === 'ambiguous'
-          ? endpoint.candidates.map((node) => citePart(doc, node))
-          : endpoint.kind === 'unverified_address'
-            ? [citePart(doc, endpoint.part)]
-            : [],
-      notice:
-        endpoint.kind === 'source_build_changed'
-          ? 'Call norlaw_get_document without a part to obtain selectors for the current build.'
-          : 'Call norlaw_get_document without a part to see exact addresses in this document.',
-    };
-  }
-  if (first.kind !== 'found' || last.kind !== 'found')
-    throw new Error('Unreachable document selection state.');
+  if (first.kind !== 'found') return unresolved(first);
+  if (last.kind !== 'found') return unresolved(last);
   let selected = [first.part];
   if (range) {
     if (
@@ -174,12 +210,16 @@ export function documentView(
     ) {
       throw validationError(
         'A section range must use exact sibling sections within one enclosing group.',
+        { reason: 'invalid_section_range' },
       );
     }
     const siblings = parts.filter((node) => node.parentId === first.part.parentId);
     const start = siblings.indexOf(first.part);
     const end = siblings.indexOf(last.part);
-    if (start > end) throw validationError('Section range bounds appear in reverse source order.');
+    if (start > end)
+      throw validationError('Section range bounds appear in reverse source order.', {
+        reason: 'reversed_section_range',
+      });
     selected = siblings.slice(start, end + 1);
   }
   const selection = selected.map((node) => citePart(doc, node).locator);
@@ -204,7 +244,7 @@ export function documentView(
     part: selector,
     sizeBytes,
     selection,
-    outline: outline(nodes, doc),
+    outline: outline(nodes, doc, 'full'),
     notice:
       'Select narrower nodes from the outline, or use norlaw_get_provision with the recordId and whole locator for complete node text.',
   };
