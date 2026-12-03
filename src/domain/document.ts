@@ -4,7 +4,7 @@
  */
 
 /** Bump when a parser change invalidates persisted body paths or derivations. */
-export const PARSER_VERSION = 6;
+export const PARSER_VERSION = 7;
 
 export const documentBases = ['NL', 'SF', 'DEL', 'INS', 'STV', 'LTI', 'LTII'] as const;
 export type DocumentBase = (typeof documentBases)[number];
@@ -86,7 +86,9 @@ export interface AmendmentEvidence {
   affectedRefId: string;
   amendingRefId: string;
   commencement?: Commencement;
+  modifiesAmendmentRefId?: string;
   move?: { from: AmendmentEndpoint; to: AmendmentEndpoint };
+  noteClause?: string;
   partPath?: string;
   raw: string;
   section?: string;

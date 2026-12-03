@@ -1,7 +1,7 @@
 /** @fileoverview Combine source-linked amendment evidence without inferring changes from legislative prose. @module tools/list-amendments */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { deriveStatus, sourceBuildDay } from '../../../domain/commencement.js';
+import { deriveStatus, extractDate, sourceBuildDay } from '../../../domain/commencement.js';
 import type { AmendmentEvidence, ParsedDocument } from '../../../domain/document.js';
 import {
   documentSummary,
@@ -11,6 +11,7 @@ import {
   summarySchema,
 } from '../../../lookup/document-row.js';
 import { parseSectionFilter } from '../../../lookup/parse-section-filter.js';
+import { sourcePartLocatorSchema } from '../../../lookup/part-schema.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
@@ -59,6 +60,13 @@ const proof = z
       .optional()
       .describe('Paired addresses of one structured move.'),
     action: z.string().optional().describe('Structured source action.'),
+    modifiesAmendmentRefId: z
+      .string()
+      .optional()
+      .describe('Earlier amendment modified by the act named in the note.'),
+    noteLocator: sourcePartLocatorSchema
+      .optional()
+      .describe('Exact full-note selector for norlaw_get_provision, used with recordId.'),
     wording: z.string().describe('Text or link carrying the evidence.'),
     commencement: commencement.optional().describe('Source-specific commencement evidence.'),
   })
@@ -207,20 +215,25 @@ export const listAmendments = tool('norlaw_list_amendments', {
           };
           grouped.set(id, group);
         }
-        if (!group.sources.includes(v.type)) group.sources.push(v.type);
+        const build = sourceBuild(e);
         group.evidence.push({
           source: v.type,
           recordId: e.record_id,
           edition: e.edition,
           ...(e.language && { language: e.language }),
-          build: sourceBuild(e),
+          build,
           url: e.url,
           section: v.section,
           partPath: v.partPath,
           move: v.move,
           action: v.action,
-          wording: v.raw,
+          wording: v.noteClause ?? v.raw,
           commencement: v.commencement,
+          ...(v.modifiesAmendmentRefId && { modifiesAmendmentRefId: v.modifiesAmendmentRefId }),
+          ...(v.type === 'note' &&
+            v.sourcePath && {
+              noteLocator: { sourcePath: v.sourcePath, build },
+            }),
         });
       }
       type Header = Pick<
@@ -262,12 +275,35 @@ export const listAmendments = tool('norlaw_list_amendments', {
         v !== undefined && (!range.from || v >= range.from) && (!range.to || v <= range.to);
       const items: Item[] = [];
       for (const g of grouped.values()) {
+        /** Some consolidated notes misidentify a Gazette commencement decision as a modifier. */
+        const modifierLinks = g.evidence.some((entry) => entry.modifiesAmendmentRefId);
+        if (modifierLinks) {
+          const commencing = new Set(
+            g.records.flatMap((record) => {
+              if (record.edition !== 'promulgated' || record.withdrawn) return [];
+              const match =
+                /^ikrafttredelse\s+av\s+(lov|forskrift)\s+(?:av\s+)?(.+?)\s+nr\.\s*(\d+)\b/iu.exec(
+                  record.title,
+                );
+              const day = match?.[2] && extractDate(match[2]);
+              return day && match ? [`${match[1]?.toLowerCase()}/${day}-${Number(match[3])}`] : [];
+            }),
+          );
+          g.evidence = g.evidence.filter(
+            (entry) =>
+              !entry.modifiesAmendmentRefId || !commencing.has(entry.modifiesAmendmentRefId),
+          );
+          if (!g.evidence.length) continue;
+        }
+        g.sources = [...new Set(g.evidence.map((entry) => entry.source))];
         const pref = g.records.find((v) => !v.withdrawn) ?? g.records[0];
         g.title = pref?.title;
         g.promulgationDate = pref?.promulgationDate;
         const operative = g.records.filter((v) => !v.withdrawn);
         const targets = g.evidence.flatMap((v) =>
-          v.source !== 'announcement_header' && v.commencement
+          v.source !== 'announcement_header' &&
+          v.commencement &&
+          (v.commencement.dates.length || v.commencement.flags.length)
             ? [{ evidence: v.commencement, build: v.build }]
             : [],
         );

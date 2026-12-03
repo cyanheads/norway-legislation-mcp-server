@@ -178,6 +178,7 @@ export function readParts(
           affectedRefId: refId,
           sourcePath,
           raw: part.markdown,
+          render,
           ...(ownSection && { section: ownSection }),
         }),
       );

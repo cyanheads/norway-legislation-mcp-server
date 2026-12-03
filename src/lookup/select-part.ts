@@ -316,10 +316,13 @@ export function partText(
     ...(part.repealDate !== undefined && { repealDate: part.repealDate }),
     ...(part.commencement !== undefined && { commencement: part.commencement }),
     links: part.links,
-    changeNotes: changeNotes.map(({ commencement, ...note }) => ({
-      ...note,
-      ...(commencement && { effectDates: commencement.dates }),
-    })),
+    changeNotes: changeNotes.map(
+      ({ commencement, noteClause: _clause, modifiesAmendmentRefId, ...note }) => ({
+        ...note,
+        ...(modifiesAmendmentRefId && { modifiesAmendmentRefId }),
+        ...(commencement && { effectDates: commencement.dates }),
+      }),
+    ),
     footnotes: part.footnotes ?? [],
   };
 }

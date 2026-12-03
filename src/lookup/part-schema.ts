@@ -107,6 +107,12 @@ export const partTextSchema = partCitationSchema
           .strictObject({
             affectedRefId: z.string().describe('Instrument affected by this change.'),
             amendingRefId: z.string().describe('Source-linked amending instrument.'),
+            modifiesAmendmentRefId: z
+              .string()
+              .optional()
+              .describe(
+                'Earlier amendment identified by the authored note as the modified instrument.',
+              ),
             section: z.string().optional().describe('Section affected by this change.'),
             partPath: z.string().optional().describe('Published amendment target path.'),
             sourcePath: z

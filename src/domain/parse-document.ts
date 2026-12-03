@@ -5,6 +5,7 @@
 
 import { Buffer } from 'node:buffer';
 import { parse } from 'parse5';
+import { headerCommencementLinks } from './change-note.js';
 import { deriveStatus, extractDate, parseCommencement, sourceBuildDay } from './commencement.js';
 import {
   type AmendmentEvidence,
@@ -164,6 +165,10 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
     return code ? [{ code, ...(link.text && { name: link.text }) }] : [];
   });
   const changes: AmendmentEvidence[] = [];
+  const commencementLinks =
+    edition === 'consolidated'
+      ? headerCommencementLinks(rawHeaders.get('miscInformation') ?? [], url)
+      : new Set<string>();
   const headerTargets = new Map<string, string>();
   for (const link of headerLinks('changesToDocuments'))
     if (link.refId) headerTargets.set(link.refId, link.raw);
@@ -233,7 +238,12 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
     ...new Set(
       (rawHeaders.get('ministry') ?? []).flatMap((element) => {
         const items = [...elements(element)].filter((node) => node.tagName === 'li');
-        return (items.length ? items : [element]).map(sourceText).filter(Boolean);
+        // A comma or "og" inside a department name is part of its published spelling.
+        return (items.length ? items : [element])
+          .flatMap((item) =>
+            sourceText(item).split(/(?<=departementet)(?:,\s+|\s+og\s+)(?=\p{Lu})/u),
+          )
+          .filter(Boolean);
       }),
     ),
   ];
@@ -275,7 +285,12 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
     legislativeHistory,
     parts,
     basis,
-    amendments: [...changes, ...amendments],
+    amendments: [
+      ...changes,
+      ...amendments.filter(
+        (note) => !note.modifiesAmendmentRefId || !commencementLinks.has(note.amendingRefId),
+      ),
+    ],
     gazetteNotes,
     amending: amendingTitle.test(title),
     withdrawn: gazetteNotes.some((note) => note.subtype.toLowerCase() === 'utgått'),
