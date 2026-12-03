@@ -20,12 +20,20 @@ const ordinal = new Map([
 ]);
 
 const groupPattern = /^(kapittel|kap\.?|del|vedlegg)\s*([ivxlcdm]+|\d+)(?=$|[\s,;/:.])/i;
+/** Prefix of a source-authored article address, optionally within a numbered protocol. */
+export const incorporatedArticleAddress = /[\p{L}\p{N}]+\/(?:p\d+\/)?a\d+/iu;
+const markedIncorporatedArticle = new RegExp(
+  `^§\\s*(?=${incorporatedArticleAddress.source})`,
+  'iu',
+);
 const labelPattern =
-  /^(?:(?:§\s*)\d+(?:\s*[-–]\s*\d+)*(?:\s*[a-zæøå](?![\p{L}\p{N}]))?|(?:[\p{L}\p{N}]+\/)?(?:artikkel\s*|art\.\s*|a)\d+(?:[a-z](?![\p{L}\p{N}]))?|(?:§)?\d+(?:[-–]\d+)*(?:[a-zæøå](?![\p{L}\p{N}]))?)(?=$|[\s_])/iu;
+  /^(?:(?:§\s*)\d+(?:\s*[-–]\s*\d+)*(?:\s*[a-zæøå](?![\p{L}\p{N}]))?|(?:[\p{L}\p{N}]+\/(?:p\d+\/)?)?(?:artikkel\s*|art\.\s*|a)\d+(?:[a-z](?![\p{L}\p{N}]))?|(?:§)?\d+(?:[-–]\d+)*(?:[a-zæøå](?![\p{L}\p{N}]))?)(?=$|[\s_])/iu;
 
 /** Convert an exact section, chapter, article, or source-anchor spelling to a locator. */
 export function parsePartLocator(source: string): PartLocator | undefined {
   let rest = source.trim().normalize('NFC').replace(/^#/, '').replace(/[‐‑—]/gu, '-');
+  if (rest.startsWith('§') && rest.includes('/'))
+    rest = rest.replace(markedIncorporatedArticle, '');
   const chapterPath: string[] = [];
   let group = groupPattern.exec(rest);
   while (group?.[0]) {

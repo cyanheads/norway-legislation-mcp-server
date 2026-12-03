@@ -59,14 +59,14 @@ function isCurrent(row: DocumentRow): boolean {
 /** Match exact IDs before aliases, preserving unresolved candidates and edition or language mismatches. */
 export function resolveDocument(
   db: SqliteHandle,
-  document: string,
+  document: string | Citation,
   options?: {
     edition?: DocumentEdition | undefined;
     language?: string | undefined;
     crossEdition?: boolean;
   },
 ): DocumentResolution {
-  const citation = parseDocumentCitation(document);
+  const citation = typeof document === 'string' ? parseDocumentCitation(document) : document;
   const notFound = (match: 'unparsed' | 'unmatched'): DocumentResolution => ({
     found: false,
     reason: 'not_found',

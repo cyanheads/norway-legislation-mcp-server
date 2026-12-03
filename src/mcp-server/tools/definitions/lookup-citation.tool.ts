@@ -76,7 +76,7 @@ const citationResult = z
 export const lookupCitation = tool('norlaw_lookup_citation', {
   title: 'Look up Norwegian legislation citations',
   description:
-    'Resolve exact legislation citations in request order, processing up to 25 per call. Accepts recordIds, Lovdata URLs and ELI, published IDs, Norwegian date citations, gazette journal numbers, and exact titles or abbreviations. Omit edition to prefer consolidated text. Verified provisions include build-bound locators for norlaw_get_provision.',
+    'Resolve exact legislation citations in request order, processing up to 25 per call. Accepts recordIds, Lovdata URLs and ELI, published IDs, Norwegian date citations, gazette journal numbers, and exact titles or abbreviations. Append an incorporated article address such as gdpr/a6 or emke/p1/a1 to a document citation. Omit edition to prefer consolidated text. Verified provisions include build-bound locators for norlaw_get_provision.',
   annotations: readOnly,
   input: z.strictObject({
     citations: z.array(citationInput).min(1).describe('Citations in the order to resolve them.'),
@@ -116,6 +116,7 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
         );
         return {
           citation,
+          parsed,
           families,
           freshness: { ...scoped, packages },
           unadvertised: missingRecordArchive(freshness, parsed),
@@ -131,7 +132,7 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
       const results = pending.map((item): z.infer<typeof citationResult> => {
         ctx.signal.throwIfAborted();
         const { citation } = item;
-        const resolution = resolveDocument(db, citation, { ...input, crossEdition: true });
+        const resolution = resolveDocument(db, item.parsed, { ...input, crossEdition: true });
         if (!resolution.found) {
           const missingArchive = resolution.match === 'unmatched' ? item.unadvertised : undefined;
           if (missingArchive) incomplete.add(missingArchive);

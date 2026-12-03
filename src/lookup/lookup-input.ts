@@ -74,7 +74,7 @@ export function resolveReadTarget(
     citationFamilies(citation, input.edition),
     'complete',
   );
-  const resolution = resolveDocument(db, input.document, input);
+  const resolution = resolveDocument(db, citation, input);
   if (!resolution.found && resolution.requiredEdition) {
     throw validationError(`The document record requires edition ${resolution.requiredEdition}.`, {
       reason: 'edition_mismatch',

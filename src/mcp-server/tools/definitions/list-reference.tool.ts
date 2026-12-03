@@ -46,6 +46,7 @@ const examples: Record<
       'gdpr/a6',
       'Article in an incorporated instrument. Other source prefixes include eøsl/, emke/ and emkn/.',
     ],
+    ['emke/p1/a1', 'Article in a numbered protocol within an incorporated instrument.'],
     [
       'recordId and sourcePath',
       'Read a compact outline row with document.recordId and a locator containing its sourcePath and document.build. Use outline "full" to obtain portable locators for unnamed nodes.',

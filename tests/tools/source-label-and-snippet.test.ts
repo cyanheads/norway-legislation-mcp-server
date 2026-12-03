@@ -10,6 +10,7 @@ const directory = await mkdtemp(join(tmpdir(), 'norlaw-label-snippet-'));
 vi.stubEnv('NORLAW_MIRROR_DIR', directory);
 const [
   { getDocument },
+  { lookupCitation },
   { searchText },
   { store },
   { seedMirror },
@@ -17,6 +18,7 @@ const [
   { parseDocument },
 ] = await Promise.all([
   import('@/mcp-server/tools/definitions/get-document.tool.js'),
+  import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
   import('@/mcp-server/tools/definitions/search-text.tool.js'),
   import('@/mirror/store.js'),
   import('./mirror-fixture.js'),
@@ -42,7 +44,7 @@ beforeAll(async () => {
     </dl></header><main class="documentBody">
       <section data-name="gdpr"><section data-name="Kapittel I">
         <article class="legalArticle" data-name="gdpr/a1"><h2>Første artikkel</h2><p>Ordningen gjelder prøveceller.</p></article>
-        <article class="legalArticle" data-name="gdpr/a2"><h2>Andre artikkel</h2><p>Prøveceller har vern.</p></article>
+        <article class="legalArticle" data-name="gdpr/p1/a2"><h2>Andre artikkel</h2><p>Prøveceller har vern.</p></article>
       </section></section>
       <section id="duplikat" data-name="duplikat"><p>Første duplikat.</p></section>
       <section data-name="duplikat"><p>Andre duplikat.</p></section>
@@ -60,6 +62,30 @@ beforeAll(async () => {
       SELECT p.id,p.doc_id,d.title,COALESCE(p.heading,''),p.plain_text
       FROM parts p JOIN active_documents d ON d.id = p.doc_id
       WHERE d.ref_id = ? AND p.searchable = 1 AND p.plain_text <> ''`).run(refId);
+  });
+});
+
+it('verifies incorporated article citations without treating their prefixes as part of the document identity', async () => {
+  const calls = [
+    'Lov om stikktittel gdpr/a1',
+    'lov/2025-01-15-2 gdpr/a1',
+    'LOV-2025-01-15-2-gdpr/a1',
+    'Lov om stikktittel § gdpr/a1',
+    'Lov om stikktittel gdpr/p1/a2',
+    'lovdata.no/lov/2025-01-15-2/gdpr/p1/a2',
+    'Lov om stikktittel invented/p9/a99999',
+  ];
+  matchingPayload(await runToolContract(lookupCitation, { citations: calls }), {
+    results: calls.map((citation, i) => ({
+      citation,
+      outcome: 'found',
+      availability: i === 6 ? 'not_found' : 'found',
+      ...(i < 6 && { provisionCitation: { label: i < 4 ? 'gdpr/a1' : 'gdpr/p1/a2' } }),
+    })),
+  });
+  matchingPayload(await runToolContract(getDocument, { document: refId, part: 'gdpr/p1/a2' }), {
+    view: 'text',
+    markdown: expect.stringContaining('Prøveceller har vern.'),
   });
 });
 

@@ -12,6 +12,7 @@ import {
 import {
   documentPartSchema,
   documentView,
+  outlineModes,
   unparsedPartNotice,
   viewFields,
 } from '../../../lookup/document-view.js';
@@ -31,14 +32,16 @@ import { formatResult, resultFields } from '../../../shared/result.js';
 export const getDocument = tool('norlaw_get_document', {
   title: 'Get Norwegian legislation document',
   description:
-    'Resolve one Norwegian instrument and navigate its groups and provisions. For an exact read with norlaw_get_provision, pair document.recordId with a locator containing the compact row’s sourcePath and document.build. Set outline to full to discover every source node with portable locators. Select a subsection or sibling range for complete Markdown up to 64 KiB. Larger selections include an outline with portable locators.',
+    'Resolve one Norwegian instrument and navigate its groups and provisions. Set outline to groups for group rows only, or full for every source node with portable locators. Combine part with outline to scope the outline. Without an explicit outline, a part or sibling range returns complete Markdown up to 64 KiB, or an exhaustive outline for a larger selection. Read compact or group rows with norlaw_get_provision using document.recordId and a locator containing the row’s sourcePath and document.build.',
   annotations: readOnly,
   input: z.strictObject({
     ...documentInput,
     outline: z
-      .enum(['compact', 'full'])
-      .default('compact')
-      .describe('Without a part, return groups and labelled provisions or every source node.'),
+      .enum(outlineModes)
+      .optional()
+      .describe(
+        'Use compact navigation, groups only, or the full source tree. Applies to the whole document or an explicit part. Omit for compact document navigation or selected text.',
+      ),
     part: documentPartSchema
       .optional()
       .describe(
@@ -172,7 +175,15 @@ export const getDocument = tool('norlaw_get_document', {
             partReason: 'unparsed' as const,
             notice: unparsedPartNotice,
           }
-        : documentView(db, row, documentParts(db, row), part, resolution.provision, input.outline);
+        : documentView(
+            db,
+            row,
+            doc,
+            documentParts(db, row),
+            part,
+            resolution.provision,
+            input.outline,
+          );
       if (notice) ctx.enrich({ notice });
       return {
         ...context,

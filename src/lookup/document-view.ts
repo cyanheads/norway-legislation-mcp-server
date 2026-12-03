@@ -3,7 +3,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import type { PartLocator } from '../domain/document.js';
-import { type DocumentRow, documentMetadata } from './document-row.js';
+import type { DocumentRow, documentMetadata } from './document-row.js';
 import { parsePartLocator } from './parse-part-locator.js';
 import {
   exactSelectorSchema,
@@ -54,12 +54,12 @@ const compactOutlineNode = partCitationSchema
   .omit({ locator: true })
   .extend({
     ...outlineFields,
-    kind: z.enum(['group', 'provision']).describe('Navigation node type.'),
+    kind: fullOutlineNode.shape.kind,
     sourcePath: sourcePartLocatorSchema.shape.sourcePath.describe(
       'Path in source order. For an exact read, use document.recordId with a locator containing this sourcePath and document.build.',
     ),
   })
-  .describe('A compact group or labelled provision sharing the returned document build.');
+  .describe('A compact navigation or fallback row sharing the returned document build.');
 
 export const unparsedPartNotice =
   'The document resolved, but the embedded part could not be parsed. Retry with the returned recordId and a provision selector.';
@@ -89,7 +89,7 @@ export const viewFields = {
     )
     .optional()
     .describe(
-      'Source-ordered nodes. Compact rows use document.build with sourcePath. Full and selected overflow rows include the whole locator.',
+      'Source-ordered nodes. Compact and groups rows use document.build with sourcePath. Full and automatic overflow rows include the whole locator.',
     ),
   markdown: z
     .string()
@@ -108,6 +108,9 @@ export const viewFields = {
 };
 
 export type DocumentPartInput = z.infer<typeof documentPartSchema>;
+export const outlineModes = ['compact', 'groups', 'full'] as const;
+type OutlineMode = (typeof outlineModes)[number];
+type Metadata = ReturnType<typeof documentMetadata>;
 type View = z.infer<z.ZodObject<typeof viewFields>> & { notice?: string };
 const maxTextBytes = 64 * 1024;
 
@@ -124,7 +127,13 @@ function spelledRange(value: string): { from: PartLocator; to: PartLocator } | u
   return from && to ? { from, to } : undefined;
 }
 
-function outline(parts: Part[], doc: DocumentRow, mode: 'compact' | 'full') {
+function outline(
+  parts: Part[],
+  doc: DocumentRow,
+  metadata: Metadata,
+  mode: OutlineMode,
+  roots: Part[],
+): Pick<View, 'view' | 'outline' | 'notice'> {
   const boundsByPath = new Map<string, { first: string; last: string }>();
   for (const part of parts) {
     if (part.kind !== 'provision' || !part.label) continue;
@@ -135,12 +144,11 @@ function outline(parts: Part[], doc: DocumentRow, mode: 'compact' | 'full') {
       else boundsByPath.set(path, { first: part.label, last: part.label });
     }
   }
-  const metadata = documentMetadata(doc);
   const rows: NonNullable<View['outline']> = [];
   for (const part of parts) {
-    const compactKind =
-      part.kind === 'group' || (part.kind === 'provision' && part.label) ? part.kind : undefined;
-    if (mode === 'compact' && !compactKind) continue;
+    if (mode === 'compact' && part.kind !== 'group' && (part.kind !== 'provision' || !part.label))
+      continue;
+    if (mode === 'groups' && part.kind !== 'group') continue;
     const sectionBounds = boundsByPath.get(JSON.stringify(part.sourcePath));
     const { locator, ...citation } = citePart(doc, part, metadata);
     const fields = {
@@ -150,23 +158,44 @@ function outline(parts: Part[], doc: DocumentRow, mode: 'compact' | 'full') {
     };
     if (mode === 'full')
       rows.push({ ...fields, kind: part.kind, locator, footnotes: part.footnotes ?? [] });
-    else if (compactKind)
-      rows.push({ ...fields, kind: compactKind, sourcePath: locator.sourcePath });
+    else rows.push({ ...fields, kind: part.kind, sourcePath: locator.sourcePath });
   }
-  return rows;
+  const result = { view: 'outline' as const, outline: rows };
+  if (rows.length || mode === 'full') return result;
+  if (mode === 'groups')
+    return {
+      ...result,
+      notice:
+        'No groups in this outline. Use outline "compact" or "full" to inspect other source nodes.',
+    };
+  for (const part of roots) {
+    const { locator, ...citation } = citePart(doc, part, metadata);
+    rows.push({
+      ...citation,
+      kind: part.kind,
+      sizeBytes: part.sizeBytes,
+      sourcePath: locator.sourcePath,
+    });
+  }
+  return {
+    ...result,
+    notice:
+      'No groups or labelled provisions in this outline. Use outline "full" to inspect every source node.',
+  };
 }
 
 /** Build a complete or overflow view without truncation or cross-group slicing. */
 export function documentView(
   db: SqliteHandle,
   doc: DocumentRow,
+  metadata: Metadata,
   parts: Part[],
   part: DocumentPartInput | undefined,
   embedded?: PartLocator,
-  mode: 'compact' | 'full' = 'compact',
+  mode?: OutlineMode,
 ): View {
   const selector = part ?? embedded;
-  if (!selector) return { view: 'outline', outline: outline(parts, doc, mode) };
+  if (!selector) return outline(parts, doc, metadata, mode ?? 'compact', parts.slice(0, 1));
   let range =
     typeof selector === 'string'
       ? spelledRange(selector)
@@ -185,9 +214,9 @@ export function documentView(
     partReason: endpoint.kind,
     partCandidates:
       endpoint.kind === 'ambiguous'
-        ? endpoint.candidates.map((node) => citePart(doc, node))
+        ? endpoint.candidates.map((node) => citePart(doc, node, metadata))
         : endpoint.kind === 'unverified_address'
-          ? [citePart(doc, endpoint.part)]
+          ? [citePart(doc, endpoint.part, metadata)]
           : [],
     notice:
       endpoint.kind === 'source_build_changed'
@@ -222,12 +251,13 @@ export function documentView(
       });
     selected = siblings.slice(start, end + 1);
   }
-  const selection = selected.map((node) => citePart(doc, node).locator);
+  const selection = selected.map((node) => citePart(doc, node, metadata).locator);
   const separator = '\n\n';
   const sizeBytes =
     selected.reduce((size, node) => size + node.sizeBytes, 0) +
     (selected.length - 1) * Buffer.byteLength(separator);
-  if (sizeBytes <= maxTextBytes) {
+  const scopedMode = part === undefined ? undefined : mode;
+  if (!scopedMode && sizeBytes <= maxTextBytes) {
     return {
       view: 'text',
       part: selector,
@@ -236,16 +266,28 @@ export function documentView(
       markdown: selected.map((node) => readMarkdown(db, node)).join(separator),
     };
   }
-  const nodes = parts.filter((node) =>
-    selected.some((root) => withinPath(node.sourcePath, root.sourcePath)),
-  );
+  const nodes: Part[] = [];
+  let next = 0;
+  let root: Part | undefined;
+  // Selected roots are ordered siblings, so one walk can consume each subtree in turn.
+  for (const node of parts) {
+    if (node === selected[next]) {
+      root = node;
+      next += 1;
+    }
+    if (root && withinPath(node.sourcePath, root.sourcePath)) nodes.push(node);
+    else if (next === selected.length) break;
+    else root = undefined;
+  }
+  const projection = outline(nodes, doc, metadata, scopedMode ?? 'full', selected);
   return {
-    view: 'outline',
+    ...projection,
     part: selector,
     sizeBytes,
     selection,
-    outline: outline(nodes, doc, 'full'),
-    notice:
-      'Select narrower nodes from the outline, or use norlaw_get_provision with the recordId and whole locator for complete node text.',
+    ...(!scopedMode && {
+      notice:
+        'Select narrower nodes from the outline, or use norlaw_get_provision with the recordId and whole locator for complete node text.',
+    }),
   };
 }

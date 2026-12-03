@@ -8,7 +8,7 @@ import {
   type PartLocator,
 } from '../domain/document.js';
 import { normalizeAlias, normalizeRefId } from '../domain/identity.js';
-import { parsePartLocator } from './parse-part-locator.js';
+import { incorporatedArticleAddress, parsePartLocator } from './parse-part-locator.js';
 
 const bases = /^(NL|SF|DEL|INS|STV|LTII|LTI)\/(?:lov|forskrift)\/.+$/i;
 const dateCodePattern = /^(LOV|FOR)-(\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?)$/iu;
@@ -45,8 +45,7 @@ function identity(value: string): Citation | undefined {
 }
 
 function provisionStart(value: string): number | undefined {
-  const marker =
-    /§|kap(?:ittel|\.)?\s|art(?:ikkel|\.)\s|(?:del|vedlegg)\s*(?:[ivxlcdm]+|\d+)(?=$|[\s,;/:.])/iuy;
+  const marker = value.includes('/') ? markersWithArticle : markers;
   // Check once per whitespace run, at the start of the next token.
   for (const whitespace of value.matchAll(/\s+/gu)) {
     marker.lastIndex = whitespace.index + whitespace[0].length;
@@ -54,6 +53,14 @@ function provisionStart(value: string): number | undefined {
   }
   return undefined;
 }
+
+const markers =
+  /§|kap(?:ittel|\.)?\s|art(?:ikkel|\.)\s|(?:del|vedlegg)\s*(?:[ivxlcdm]+|\d+)(?=$|[\s,;/:.])/iuy;
+const markersWithArticle = new RegExp(
+  `${markers.source}|${incorporatedArticleAddress.source}(?:[a-z](?![\\p{L}\\p{N}]))?(?=$|[\\s_])`,
+  'iuy',
+);
+const inlineArticle = new RegExp(`^${incorporatedArticleAddress.source}`, 'iu');
 
 /** Parse supported Lovdata source URLs, published IDs, date citations and exact aliases. */
 export function parseDocumentCitation(source: string): Citation {
@@ -89,7 +96,15 @@ export function parseDocumentCitation(source: string): Citation {
     }
   }
 
-  const separator = value.indexOf('-§');
+  let separator = value.indexOf('-§');
+  if (separator < 0 && /^(?:LOV|FOR)-/i.test(value)) {
+    // Before the first slash, the final dash is the only possible inline article boundary.
+    const slash = value.indexOf('/');
+    if (slash >= 0) {
+      const dash = value.lastIndexOf('-', slash);
+      if (inlineArticle.test(value.slice(dash + 1))) separator = dash;
+    }
+  }
   const inline = separator >= 0 && dateCodePattern.test(value.slice(0, separator));
   const section = inline ? separator : provisionStart(value);
   const text = section === undefined ? value : value.slice(0, section);
