@@ -125,10 +125,14 @@ export function where(p: Predicate, clause: string, ...params: SqlValue[]) {
   p.clauses.push(clause);
   p.params.push(...params);
 }
+/** SQLite predicate shared by current-status filtering and excluded-match counts. */
+export const currentStatusSql = "d.status IN ('in_force','partly_pending','unknown')";
 export function statusFilter(p: Predicate, state: z.infer<typeof status>, includeLocal = false) {
   if (state === 'current') {
-    const current = "d.status IN ('in_force','partly_pending','unknown')";
-    where(p, includeLocal ? `(${current} OR d.kind='local_regulation')` : current);
+    where(
+      p,
+      includeLocal ? `(${currentStatusSql} OR d.kind='local_regulation')` : currentStatusSql,
+    );
   } else if (state !== 'any') where(p, 'd.status=?', state);
 }
 /** Match an indexed issuer or the previously published whole-header value. */

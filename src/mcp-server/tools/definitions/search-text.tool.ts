@@ -7,11 +7,15 @@ import {
   sourceBuildSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
+import { parseDocumentCitation } from '../../../lookup/parse-document-citation.js';
+import { parsePartLocator } from '../../../lookup/parse-part-locator.js';
+import { parseSectionFilter } from '../../../lookup/parse-section-filter.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
   baseFilters,
   effectiveScope,
+  optionalText,
   page,
   pageFields,
   paging,
@@ -33,7 +37,9 @@ const hitSchema = z
         build: sourceBuildSchema.describe('Package/parser identity for this selector.'),
       })
       .describe('Pass to norlaw_get_provision with the document recordId.'),
-    snippet: z.string().describe('Source excerpt with matching words marked.'),
+    snippet: z
+      .string()
+      .describe('Source excerpt, with text-query matches marked when a query is supplied.'),
     wholeBody: z.boolean().describe('The source passage is the whole document body.'),
   })
   .describe('Ranked passage match with a locator for the source text.');
@@ -43,11 +49,14 @@ const groupSchema = z
     hits: z.array(hitSchema).describe('Hits belonging to this record.'),
   })
   .describe('Exact source document and its hits on this page.');
+const textRanking =
+  'Local FTS5 BM25 weights title 4, heading 2 and body 1. Excerpts come from a matching title, heading or body and mark matches with ⟦ and ⟧.';
+const chapterLabel = /^(?:kap|del|vedlegg)(?:\d+|[ivxlcdm]+)$/iu;
 export const searchText = tool('norlaw_search_text', {
   title: 'Search Norwegian legislation text',
   annotations: readOnly,
   description:
-    'Search document titles, provision headings and text for words, quoted phrases, prefixes with *, and parenthesized expressions using uppercase AND, OR or binary NOT. Read the source passage with norlaw_get_provision using the returned recordId and locator.',
+    'Search titles, headings and provision text, or find passages with authored links to a cited instrument or section. Combine query and cites to apply both filters. Read the source passage with norlaw_get_provision using the returned recordId and locator.',
   input: z.strictObject({
     ...searchFilters,
     ...paging,
@@ -57,8 +66,26 @@ export const searchText = tool('norlaw_search_text', {
       .string()
       .trim()
       .min(1)
+      .optional()
       .describe(
-        'Words, quoted phrases, prefixes with *, or expressions such as oppsigelse AND (frist OR varsel). An unquoted § separates terms.',
+        'Search words, phrases in double quotes or «guillemets», prefixes with *, and groups using uppercase AND, OR and binary NOT. Outside phrases, §, periods, commas, slashes, question marks and colons followed by whitespace separate terms. Required if cites is absent.',
+      ),
+    cites: z
+      .strictObject({
+        document: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(
+            'Cited instrument name, record ID, or citation with an optional whole section, such as arbeidsmiljøloven § 14-9.',
+          ),
+        section: optionalText.describe(
+          'Whole target section, such as § 14-9. If document already names a section, both must identify the same section.',
+        ),
+      })
+      .optional()
+      .describe(
+        'Require an authored source link to this instrument or a whole section. Supply only an instrument name or ID to match any link to it.',
       ),
     documents: z
       .array(z.string().trim().min(1))
@@ -81,14 +108,39 @@ export const searchText = tool('norlaw_search_text', {
             reason: z.string().describe('Reason it could not be uniquely resolved.'),
             candidates: z.array(summarySchema).describe('Possible matching records.'),
           })
-          .describe('A requested document that could not be resolved to one record.'),
+          .describe('A source document or citation target that could not be resolved.'),
       )
-      .describe('Requested document filters unavailable to this search.'),
+      .describe('Source document filters and citation targets unavailable to the search.'),
   }),
   enrichment: {
     notice: z.string().optional().describe('Guidance when there are no hits.'),
   },
   errors: [
+    {
+      reason: 'missing_search_criteria',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Neither a text query nor a citation target was provided.',
+      recovery: 'Provide query, cites, or both.',
+    },
+    {
+      reason: 'invalid_section_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The cited section includes a subdivision or chapter path.',
+      recovery: 'Supply only the section label, such as § 4 or 14-9.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_citation_target',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A citation target includes a chapter, subdivision, element anchor, or unrecognized section.',
+      recovery: 'Supply an instrument or one whole section, such as arbeidsmiljøloven § 14-9.',
+    },
+    {
+      reason: 'conflicting_cited_sections',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The document citation and the section field name different sections.',
+      recovery: 'Use the same whole section in both fields or specify it in one field.',
+    },
     {
       reason: 'invalid_fts_query',
       code: JsonRpcErrorCode.ValidationError,
@@ -114,12 +166,37 @@ export const searchText = tool('norlaw_search_text', {
     },
   ],
   handler(i, ctx) {
-    const expression = ftsExpression(i.query);
+    if (!i.query && !i.cites)
+      throw ctx.fail('missing_search_criteria', 'A query or citation target is required.');
+    const expression = i.query && ftsExpression(i.query);
+    const citation = i.cites && parseDocumentCitation(i.cites.document);
+    const embedded = citation?.provision;
+    const section = i.cites?.section && parseSectionFilter(i.cites.section);
+    const explicit = i.cites?.section && parsePartLocator(i.cites.section);
+    if (
+      citation?.unparsedPart ||
+      (embedded &&
+        (embedded.tail ||
+          embedded.chapterPath ||
+          embedded.elementId ||
+          chapterLabel.test(embedded.label))) ||
+      (i.cites?.section && (!explicit || chapterLabel.test(explicit.label)))
+    ) {
+      throw ctx.fail(
+        'invalid_citation_target',
+        'The citation target must identify an instrument or one whole section.',
+      );
+    }
+    const embeddedSections = embedded && parseSectionFilter(embedded.label);
+    if (section && embeddedSections && !section.some((key) => embeddedSections.includes(key))) {
+      throw ctx.fail('conflicting_cited_sections', 'The two citation target sections differ.');
+    }
+    const sections = section ?? embeddedSections;
     const scope = effectiveScope(i);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness, scope.families, 'complete');
       const p = baseFilters(i, scope);
-      where(p, 'search_fts MATCH ?', expression);
+      if (expression) where(p, 'search_fts MATCH ?', expression);
       const ids: number[] = [];
       const unresolved: {
         input: string;
@@ -137,7 +214,33 @@ export const searchText = tool('norlaw_search_text', {
           });
       }
       if (i.documents) where(p, 'd.id IN (SELECT value FROM json_each(?))', JSON.stringify(ids));
-      const from = ` FROM search_fts JOIN parts b ON b.id=search_fts.rowid JOIN active_documents d ON d.id=b.doc_id WHERE ${p.clauses.join(' AND ')}`;
+      let targetNotice: string | undefined;
+      if (i.cites && citation) {
+        const r = resolveDocument(db, citation, { crossEdition: true });
+        if (r.found) {
+          const target = 'SELECT part_id FROM part_links WHERE target_ref_id=?';
+          if (sections) {
+            where(
+              p,
+              `b.id IN (${target} AND section_key IN (SELECT value FROM json_each(?)))`,
+              r.document.work_key,
+              JSON.stringify(sections),
+            );
+          } else {
+            where(p, `b.id IN (${target})`, r.document.work_key);
+          }
+        } else {
+          unresolved.push({
+            input: i.cites.document,
+            reason: r.reason,
+            candidates: r.candidates.map(documentSummary),
+          });
+          targetNotice = r.notice;
+          where(p, '0');
+        }
+      }
+      const source = expression ? 'search_fts JOIN parts b ON b.id=search_fts.rowid' : 'parts b';
+      const from = ` FROM ${source} JOIN active_documents d ON d.id=b.doc_id WHERE ${p.clauses.join(' AND ')}`;
       const total =
         db.prepare<{ n: number }>(`SELECT COUNT(*) AS n${from}`).get(...p.params)?.n ?? 0;
       const pagination = page(total, i.limit, i.offset, 200);
@@ -147,11 +250,10 @@ export const searchText = tool('norlaw_search_text', {
         source_path: string;
         excerpt: string;
       };
-      const rows =
-        i.offset >= total
-          ? []
-          : db
-              .prepare<Row>(`WITH ranked AS MATERIALIZED (
+      let rows: Row[] = [];
+      if (i.offset < total) {
+        const sql = expression
+          ? `WITH ranked AS MATERIALIZED (
                 SELECT b.id AS part_id, d.id AS doc_id, bm25(search_fts,4,2,1) AS score,
                   d.ref_id, d.dok_id, d.record_id, b.position${from}
                 ORDER BY score, d.ref_id, d.dok_id, d.record_id, b.position LIMIT ? OFFSET ?
@@ -161,8 +263,15 @@ export const searchText = tool('norlaw_search_text', {
                  WHERE search_fts.rowid=ranked.part_id AND search_fts MATCH ?) AS excerpt
               FROM ranked JOIN parts b ON b.id=ranked.part_id
               JOIN active_documents d ON d.id=ranked.doc_id
-              ORDER BY ranked.score, ranked.ref_id, ranked.dok_id, ranked.record_id, ranked.position`)
-              .all(...p.params, pagination.limit, i.offset, expression);
+              ORDER BY ranked.score, ranked.ref_id, ranked.dok_id, ranked.record_id, ranked.position`
+          : `SELECT d.*, b.heading, b.label, b.source_path,
+                  CASE WHEN substr(b.plain_text,241,1)<>'' THEN substr(b.plain_text,1,240)||' …'
+                  ELSE b.plain_text END AS excerpt${from}
+                  ORDER BY d.ref_id, d.dok_id, d.record_id, b.position LIMIT ? OFFSET ?`;
+        const params = [...p.params, pagination.limit, i.offset];
+        if (expression) params.push(expression);
+        rows = db.prepare<Row>(sql).all(...params);
+      }
       const groups = new Map<number, z.infer<typeof groupSchema>>();
       for (const [idx, row] of rows.entries()) {
         let group = groups.get(row.id);
@@ -181,9 +290,21 @@ export const searchText = tool('norlaw_search_text', {
         });
       }
       if (total === 0) {
-        ctx.enrich.notice(
-          'Try Bokmål or Nynorsk spelling, a word prefix with *, or a wider status filter.',
-        );
+        if (targetNotice) ctx.enrich.notice(targetNotice);
+        else if (i.documents && ids.length === 0) {
+          ctx.enrich.notice(
+            'Resolve the source documents in unresolved or remove the documents filter.',
+          );
+        } else if (i.cites) {
+          const linkNotice = sections
+            ? 'Check the source scope and filters, or supply only the instrument name or ID to find any link to it.'
+            : 'Check the source scope and filters for passages linking to the cited instrument.';
+          ctx.enrich.notice(expression ? `Try a broader text query. ${linkNotice}` : linkNotice);
+        } else {
+          ctx.enrich.notice(
+            'Try Bokmål or Nynorsk spelling, a word prefix with *, or a wider status filter.',
+          );
+        }
       }
       return {
         ...context,
@@ -192,8 +313,9 @@ export const searchText = tool('norlaw_search_text', {
         unresolved,
         edition: scope.edition,
         status: scope.status,
-        ranking:
-          'Local FTS5 BM25 weights title 4, heading 2 and body 1. Excerpts come from a matching title, heading or body and mark matches with ⟦ and ⟧.',
+        ranking: expression
+          ? textRanking
+          : 'Document identity and source position. Excerpts show the start of the citing passage without match marks.',
       };
     });
   },

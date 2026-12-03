@@ -23,7 +23,7 @@ export const store = sqliteMirrorStore({
   table: 'package_sync',
   primaryKey: 'filename',
   columns: { filename: 'TEXT', last_modified: 'TEXT', size_bytes: 'INTEGER' },
-  version: 2,
+  version: 3,
   migrations: [
     {
       version: 1,
@@ -145,6 +145,23 @@ export const store = sqliteMirrorStore({
             key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(doc_id,key)
           );
           CREATE INDEX document_ministries_reverse ON document_ministries(key,doc_id);
+        `);
+      },
+    },
+    {
+      version: 3,
+      up(db) {
+        db.exec(`
+          CREATE TABLE part_links (
+            part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+            target_ref_id TEXT NOT NULL, section_key TEXT NOT NULL,
+            PRIMARY KEY(part_id,target_ref_id,section_key)
+          ) WITHOUT ROWID;
+          INSERT OR IGNORE INTO part_links(part_id,target_ref_id,section_key)
+          SELECT p.id, link.value ->> '$.refId', COALESCE(link.value ->> '$.section','')
+          FROM parts p CROSS JOIN json_each(p.data,'$.links') link
+          WHERE p.searchable=1 AND p.plain_text<>'' AND link.value ->> '$.refId' IS NOT NULL;
+          CREATE INDEX part_links_target ON part_links(target_ref_id,section_key,part_id);
         `);
       },
     },

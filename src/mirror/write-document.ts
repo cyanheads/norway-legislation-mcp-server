@@ -16,6 +16,9 @@ export function documentWriter(
     INSERT INTO parts(doc_id,parent_id,position,source_path,label,label_key,element_id,typed_path,
       heading,size_bytes,status,repeal_date,language,markdown,plain_text,searchable,data)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const putLink = db.prepare(
+    'INSERT OR IGNORE INTO part_links(part_id,target_ref_id,section_key) VALUES (?,?,?)',
+  );
   const putAlias = db.prepare(
     'INSERT OR IGNORE INTO aliases(doc_id,key,alias_kind) VALUES (?,?,?)',
   );
@@ -132,6 +135,11 @@ export function documentWriter(
         ).lastInsertRowid,
       );
       partIds.set(path, partId);
+      if (searchable && text) {
+        for (const { refId, section } of part.links) {
+          if (refId) putLink.run(partId, refId, section ?? '');
+        }
+      }
     }
     for (const [position, edge] of document.basis.entries()) {
       if (edge.refId)

@@ -13,9 +13,15 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/norway-legislation-mcp-server/releases/latest/download/norway-legislation-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=norway-legislation-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvbm9yd2F5LWxlZ2lzbGF0aW9uLW1jcC1zZXJ2ZXIiXX0=) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22norway-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fnorway-legislation-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/norway-legislation-mcp-server/releases/latest/download/norway-legislation-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22norway-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fnorway-legislation-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
+
+</div>
+
+<div align="center">
+
+**Public Hosted Server:** [https://norway-legislation.caseyjhand.com/mcp](https://norway-legislation.caseyjhand.com/mcp)
 
 </div>
 
@@ -23,7 +29,7 @@
 
 ## Overview
 
-Norwegian legislation from Lovdata's public bulk data: consolidated laws and central regulations, and Norsk Lovtidend announcements from 2001. Resolve citations, read documents and provisions, search titles and full text, find the regulations made under an Act, and trace amendments to their published evidence. Runs as a stdio process or a local Streamable HTTP server over a SQLite mirror it builds itself, with no Lovdata account or API key.
+Norwegian legislation from Lovdata's public bulk data: consolidated laws and central regulations, and Norsk Lovtidend announcements from 2001. Resolve citations, read documents and provisions, search titles and full text, find the regulations made under an Act, and trace amendments to their published evidence. Runs over a SQLite mirror it builds itself, with no Lovdata account or API key, as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
 
 The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying citations, following delegated authority, and tracing amendment evidence. It ships with the plugin and MCPB bundle and is available to MCP clients that support the Skills extension.
 
@@ -44,7 +50,7 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 
 ### `norlaw_lookup_citation` <sub>tool</sub>
 
-- Resolves the first 25 `citations` in request order. Resubmit `deferred` with the same `language` and `edition` to continue. Accepts returned `recordId`s, Lovdata URLs and ELI, dokIDs and refIDs, Norwegian date citations (`lov 17. juni 2005 nr. 62`), gazette journal numbers, and exact titles, short titles, or abbreviations. Accepts `lovdata.no/lov/2005-06-17-62/§14-9` and `LOV-2005-06-17-62-§14-9` for a provision. Optional `language` (BCP 47) and `edition` (`consolidated` or `promulgated`). Without `edition`, prefers consolidated text and falls back to a promulgated-only match
+- Resolves the first 25 `citations` in request order. Resubmit `deferred` with the same `language` and `edition` to continue. Accepts returned `recordId`s, Lovdata URLs and ELI, dokIDs and refIDs, Norwegian date citations (`lov 17. juni 2005 nr. 62`), gazette journal numbers, and exact titles, short titles, or abbreviations. Accepts `lovdata.no/lov/2005-06-17-62/§14-9` and `LOV-2005-06-17-62-§14-9` for a provision. Incorporated articles can follow the name or identifier, as in `personopplysningsloven gdpr/a6` and `menneskerettsloven emke/p1/a1`. Optional `language` (BCP 47) and `edition` (`consolidated` or `promulgated`). Without `edition`, prefers consolidated text and falls back to a promulgated-only match
 - Each result has an `outcome` (`found`, `not_found`, `ambiguous`, `language_unavailable`, `edition_unavailable`) with `document` and `alternatives`, or `candidates` and a `notice` when unresolved
 - An unmatched citation has `reason: "mirror_not_ready"` when none of its eligible packages has a readable build. Check freshness and retry that citation. A batch with no readable coverage for any processed citation returns a retryable tool error
 - A cited provision is checked against the record. `availability` is `found`, `not_found`, `ambiguous`, or `unparsed`. A verified part includes a build-bound `provisionCitation` for `norlaw_get_provision`. Unverified parts may include `partCandidates`
@@ -54,8 +60,8 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 ### `norlaw_get_document` <sub>tool</sub>
 
 - `document` takes a citation or returned `recordId`, with optional `language` and `edition`. `part` selects a section or group citation, a build-bound `sourcePath` locator, or a sibling section range (`{ from, to }` or `§ 1 til § 5`). `§ 2–1` can select a section written as `§ 2-1`
-- Without a part selection, the default compact outline returns groups and labelled provisions in source order. For an exact read, call `norlaw_get_provision` with `document.recordId` as the input `document` and a selector containing the row's `sourcePath` and `document.build`. Set `outline: "full"` to get every source node, including unlabelled text, with ready-to-use locators
-- `view: "text"` returns complete `markdown` for a selection up to 64 KiB. A larger selection comes back as `view: "outline"` with each node's `sizeBytes` and exact locator. Metadata covers ministries, legal areas, commencement, legal basis, CELEX links, legislative history, gazette notes, `statusBasis`, and `withdrawn`
+- Without a part selection, the default compact outline returns groups and labelled provisions in source order. For an exact read, call `norlaw_get_provision` with `document.recordId` as the input `document` and a selector containing the row's `sourcePath` and `document.build`. An instrument without groups or labelled provisions returns its readable body row. Set `outline: "groups"` for groups alone or `outline: "full"` to get every source node, including unlabelled text, with ready-to-use locators
+- With both `part` and an explicit `outline`, the selected part or sibling range returns that outline projection. Omit `outline` to read the selected text. `view: "text"` returns complete `markdown` for a selection up to 64 KiB. A larger selection comes back as `view: "outline"` with each node's `sizeBytes` and exact locator. Metadata covers ministries, legal areas, commencement, legal basis, CELEX links, legislative history, gazette notes, `statusBasis`, and `withdrawn`
 - A miss returns `found: false` with a `reason` and `candidates`. An unresolved part has a `partReason` (`not_found`, `ambiguous`, `unverified_address`, `source_build_changed`, `unparsed`) and `partCandidates` when available
 
 ---
@@ -70,7 +76,7 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 
 ### `norlaw_search_documents` <sub>tool</sub>
 
-- `query` matches every word against titles, short titles, and abbreviations. Filters: `kinds`, `edition`, `status`, `legalArea`, `ministry`, `appliesTo`, `celex`, `promulgation` and `inForce` date ranges, and `amendingActs` (`exclude` by default, `include`, `only`); `sort` by `date` (default, newest first), `last_change`, or `title`
+- `query` matches every word against titles, short titles, and abbreviations. A trailing `*` matches indexed word prefixes, as in `barnehage*`. Filters: `kinds`, `edition`, `status`, `legalArea`, `ministry`, `appliesTo`, `celex`, `promulgation` and `inForce` date ranges, and `amendingActs` (`exclude` by default, `include`, `only`); title queries default to `relevance` (exact aliases, then other laws, then remaining records). Searches without a query default to `date`, newest first. Explicit sorts also include `last_change` and `title`. A title search under `current` reports how many otherwise matching records it excluded
 - Up to 500 results per page (default 25) with offset paging; the response echoes the effective `filters`
 - Defaults to consolidated records with status `current` (`in_force`, `partly_pending`, or `unknown`). Use `in_force` for a strict filter. A search of only `local_regulation` defaults to the promulgated edition, where status defaults to `any` and `current` fails as `incompatible_filters`
 - The `ministry` filter matches any individual issuing ministry. Results list the individual `ministries` alongside the published `ministry` string once the package has refreshed
@@ -79,8 +85,9 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 
 ### `norlaw_search_text` <sub>tool</sub>
 
-- `query` takes words, quoted phrases, prefix terms such as `skatt*`, parentheses, and uppercase `AND`, `OR`, and binary `NOT` across titles, headings, and body text. An unquoted `§` acts as a separator, so `§ 14-9` searches like `14-9`. Uses the same `kinds`, `edition`, `status`, and `legalArea` filters and defaults as `norlaw_search_documents`
+- `query` takes words, quoted phrases, prefix terms such as `skatt*`, parentheses, and uppercase `AND`, `OR`, and binary `NOT` across titles, headings, and body text. An unquoted `§`, period, comma, slash, question mark or colon followed by whitespace separates terms. Paired `«…»` quotes a phrase. Uses the same `kinds`, `edition`, `status`, and `legalArea` filters and defaults as `norlaw_search_documents`
 - Up to 200 hits per page (default 25), ranked by BM25 (title 4, heading 2, body 1) and paged before grouping by document; each hit has a `snippet` with matches marked `⟦ ⟧` and a `locator` for `norlaw_get_provision`
+- Supply `cites: { document, section? }` for passages with published links to an instrument or section. A whole section embedded in the citation also sets the target. If the two section selectors disagree, the call returns `conflicting_cited_sections`. Combine it with `query` to rank text matches within those passages, or omit `query` to page by document and source position with unmarked excerpts.
 - `documents` limits the search to the given citations or record IDs; any it cannot resolve are listed in `unresolved`
 
 ---
@@ -98,6 +105,7 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 - `document` names a law or regulation; optional `section`, `promulgation` and `inForce` date ranges, `includePending` (default `true`), and `includeWithdrawn` (default `false`). Up to 500 amending instruments per page (default 25), newest first
 - Each item (`amendingRefId`) carries a derived `status` (`in_force`, `pending`, `partly_pending`, `withdrawn`, `unknown`), `effectiveDates`, its published `records` with gazette corrections and withdrawals, and `evidence` typed by `source`: `note`, `announcement_header`, or `structured_target`
 - `statusBasis` is `target_commencement`, `amending_record_commencement`, `withdrawal`, or `unavailable`. Use `section` with a bare or marked section label. The row uses commencement evidence for the affected text when available and keeps each amending record's own status in `records`
+- A note’s `wording` gives the source clause for the listed amendment. Pass its `recordId` and `noteLocator` to `norlaw_get_provision` for the whole note. `modifiesAmendmentRefId` identifies an earlier amendment modified by the cited act. An undated note with no recognized commencement flag falls back to the amending record and identifies that basis.
 - Gazette announcement headers start in 2001, and structured part-level targets appear in some recent laws, mostly from 2023 on; each response's `scope` says so
 
 ---
@@ -128,7 +136,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http norway-legislation-mcp-server https://norway-legislation.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add norway-legislation-mcp-server -- npx -y @cyanheads/norway-legislation-mcp-server
@@ -162,10 +176,16 @@ The first start builds the mirror in the background: about 125 MB of Lovdata dow
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
-| `MCP_USAGE_REPORTING` | Set `true` to share a tool-call summary with the server's author, daily and at shutdown. | `false` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

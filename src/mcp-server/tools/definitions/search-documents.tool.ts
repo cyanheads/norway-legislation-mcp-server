@@ -1,6 +1,6 @@
 /** @fileoverview Filter legislation by published metadata. @module tools/search-documents */
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { internalError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { normalizeAlias } from '../../../domain/identity.js';
 import {
   type DocumentRow,
@@ -14,6 +14,7 @@ import {
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
   baseFilters,
+  currentStatusSql,
   dateRange,
   effectiveScope,
   ministryFilter,
@@ -32,7 +33,7 @@ const input = z.strictObject({
   ...paging,
   limit: paging.limit.describe('Document records per page, capped at 500. Defaults to 25.'),
   query: optionalText.describe(
-    'Match every query word against the title, short title or abbreviation.',
+    'Match every word against the title, short title or abbreviation. Append * to a word to match its prefix.',
   ),
   amendingActs: z
     .enum(['exclude', 'include', 'only'])
@@ -46,9 +47,11 @@ const input = z.strictObject({
   promulgation: dateRange.optional().describe('Promulgation date range.'),
   inForce: dateRange.optional().describe('Range containing a recorded commencement date.'),
   sort: z
-    .enum(['date', 'last_change', 'title'])
-    .default('date')
-    .describe('Sort by newest promulgation date, newest last change, or title alphabetically.'),
+    .enum(['date', 'last_change', 'title', 'relevance'])
+    .optional()
+    .describe(
+      'Title queries default to relevance: exact aliases first, then laws, then other records, newest promulgation first in each tier. Without a query the default is date. Explicit date, last_change or title orders by newest promulgation, newest change or alphabetical title.',
+    ),
 });
 const item = summarySchema
   .extend({
@@ -84,7 +87,12 @@ export const searchDocuments = tool('norlaw_search_documents', {
     filters: z.record(z.string(), z.json()).describe('Effective search filters and ordering.'),
   }),
   enrichment: {
-    notice: z.string().optional().describe('Guidance for a zero-result search.'),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'Guidance for an empty search or a count of title matches excluded by current status.',
+      ),
   },
   errors: [
     {
@@ -119,7 +127,8 @@ export const searchDocuments = tool('norlaw_search_documents', {
     const scope = effectiveScope(i);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness, scope.families, 'complete');
-      const p = baseFilters(i, scope);
+      const countExcluded = Boolean(i.query) && scope.status === 'current';
+      const p = baseFilters(i, countExcluded ? { ...scope, status: 'any' } : scope);
       if (i.amendingActs !== 'include') where(p, 'd.amending=?', i.amendingActs === 'only' ? 1 : 0);
       if (i.ministry) ministryFilter(p, i.ministry);
       if (i.celex) {
@@ -132,19 +141,29 @@ export const searchDocuments = tool('norlaw_search_documents', {
         [i.appliesTo, 'place_terms', 'value'],
       ] as const) {
         if (value) {
-          const normalized = normalizeAlias(value);
-          if (!normalized)
+          const terms =
+            table === 'title_terms' && value.includes('*')
+              ? Array.from(
+                  value.normalize('NFC').matchAll(/[\p{L}\p{N}]+(?:\*(?![\p{L}\p{N}*]))?/gu),
+                  ([term]) => normalizeAlias(term) + (term.endsWith('*') ? '*' : ''),
+                )
+              : normalizeAlias(value).split(' ').filter(Boolean);
+          if (!terms.length)
             throw ctx.fail('empty_terms', 'Supply at least one letter or digit in search terms.');
-          // Each document has at most one indexed row per token.
+          const prefix = terms.some((term) => term.endsWith('*'));
+          /** One requested prefix can match several indexed words in the same document. */
+          const match = prefix
+            ? `terms.${column} BETWEEN rtrim(requested.value,'*') AND replace(requested.value,'*',char(1114111))`
+            : `terms.${column}=requested.value`;
           where(
             p,
             `d.id IN (
               WITH requested AS (SELECT value FROM json_each(?))
               SELECT terms.doc_id FROM requested
-              CROSS JOIN ${table} terms ON terms.${column}=requested.value
-              GROUP BY terms.doc_id HAVING COUNT(*)=(SELECT COUNT(*) FROM requested)
+              CROSS JOIN ${table} terms ON ${match}
+              GROUP BY terms.doc_id HAVING COUNT(${prefix ? 'DISTINCT requested.value' : '*'})=(SELECT COUNT(*) FROM requested)
             )`,
-            JSON.stringify([...new Set(normalized.split(' '))]),
+            JSON.stringify([...new Set(terms)]),
           );
         }
       }
@@ -158,19 +177,34 @@ export const searchDocuments = tool('norlaw_search_documents', {
           i.inForce.to ?? '9999-12-31',
         );
       const from = ` FROM active_documents d WHERE ${p.clauses.join(' AND ')}`;
-      const total =
-        db.prepare<{ n: number }>(`SELECT COUNT(*) AS n${from}`).get(...p.params)?.n ?? 0;
+      const counts = db
+        .prepare<{ n: number; excluded?: number }>(
+          `SELECT COUNT(*) AS n${countExcluded ? `, COUNT(*) FILTER (WHERE NOT (${currentStatusSql})) AS excluded` : ''}${from}`,
+        )
+        .get(...p.params);
+      if (!counts) throw internalError('The document search returned no aggregate row.');
+      const excluded = counts.excluded ?? 0;
+      const total = counts.n - excluded;
       const pagination = page(total, i.limit, i.offset, 500);
+      const order =
+        i.sort === 'relevance' && !i.query ? 'date' : (i.sort ?? (i.query ? 'relevance' : 'date'));
       const sort = {
         date: 'd.promulgation_date DESC NULLS LAST',
+        relevance:
+          "CASE WHEN EXISTS (SELECT 1 FROM aliases a WHERE a.doc_id=d.id AND a.key=?) THEN 0 WHEN d.kind='law' THEN 1 ELSE 2 END, d.promulgation_date DESC NULLS LAST",
         last_change: 'd.last_change_date DESC NULLS LAST',
         title: 'd.title_key ASC',
-      }[i.sort];
+      }[order];
       const rows = db
         .prepare<DocumentRow>(
-          `SELECT d.*${from} ORDER BY ${sort}, d.ref_id,d.dok_id,d.record_id LIMIT ? OFFSET ?`,
+          `SELECT d.*${from}${countExcluded ? ` AND ${currentStatusSql}` : ''} ORDER BY ${sort}, d.ref_id,d.dok_id,d.record_id LIMIT ? OFFSET ?`,
         )
-        .all(...p.params, pagination.limit, i.offset);
+        .all(
+          ...p.params,
+          ...(order === 'relevance' && i.query ? [normalizeAlias(i.query)] : []),
+          pagination.limit,
+          i.offset,
+        );
       const items = rows.map((row) => {
         const m = documentMetadata(row);
         return {
@@ -186,18 +220,24 @@ export const searchDocuments = tool('norlaw_search_documents', {
         };
       });
       const filters = Object.fromEntries(
-        Object.entries({ ...i, edition: scope.edition, status: scope.status }).filter(
+        Object.entries({ ...i, edition: scope.edition, status: scope.status, sort: order }).filter(
           ([, v]) => v !== undefined,
         ),
       ) as Record<string, z.core.util.JSONType>;
+      const notices: string[] = [];
+      if (excluded)
+        notices.push(
+          `The current status filter excluded ${excluded} matching ${excluded === 1 ? 'record' : 'records'}. Set status to any to include them.`,
+        );
       if (total === 0) {
         const legalAreaHint = i.legalArea
           ? 'Remove the legal-area filter, which is sparse on regulations. '
           : '';
-        ctx.enrich.notice(
+        notices.push(
           `${legalAreaHint}Try a broader status, a title in Bokmål or Nynorsk, or norlaw_search_text for words inside a document.`,
         );
       }
+      if (notices.length) ctx.enrich.notice(notices.join(' '));
       return { ...context, ...pagination, items, filters };
     });
   },
