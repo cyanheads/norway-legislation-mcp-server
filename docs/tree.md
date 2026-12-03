@@ -1,6 +1,6 @@
 # norway-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:57:01
+Generated on: 2026-12-03 07:45:06
 
 ```text
 norway-legislation-mcp-server/
@@ -26,6 +26,7 @@ norway-legislation-mcp-server/
 ├── changelog/
 │   ├── 0.1.x/
 │   ├── 0.2.x/
+│   ├── 0.3.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -191,6 +192,7 @@ norway-legislation-mcp-server/
 │   │   ├── source-evidence.test.ts
 │   │   └── sync.test.ts
 │   └── tools/
+│       ├── amendment-notes.test.ts
 │       ├── batch-lookup.test.ts
 │       ├── citation-and-metadata.test.ts
 │       ├── citation-language.test.ts
@@ -199,8 +201,10 @@ norway-legislation-mcp-server/
 │       ├── mirror-contract.test.ts
 │       ├── mirror-fixture.ts
 │       ├── numbered-lookup.test.ts
+│       ├── search-text.test.ts
 │       ├── source-label-and-snippet.test.ts
-│       └── status-and-issuers.test.ts
+│       ├── status-and-issuers.test.ts
+│       └── title-and-issuer-search.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes
