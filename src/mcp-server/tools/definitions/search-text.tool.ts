@@ -50,8 +50,10 @@ const groupSchema = z
   })
   .describe('Exact source document and its hits on this page.');
 const textRanking =
-  'Local FTS5 BM25 weights title 4, heading 2 and body 1. Excerpts come from a matching title, heading or body and mark matches with ⟦ and ⟧.';
-const chapterLabel = /^(?:kap|del|vedlegg)(?:\d+|[ivxlcdm]+)$/iu;
+  'Heading and body matches rank ahead of title-only matches, each ordered by local FTS5 BM25 (title 4, heading 2, body 1). Documents with only title matches return one hit at the earliest source position. Excerpts show matching body or heading text when present, otherwise the matching title, marking hits with ⟦ and ⟧.';
+const contentHitSql =
+  "(bm25(search_fts,0,1,1)<0 AND NOT (b.heading IS NULL AND b.label IS NULL AND rtrim(b.plain_text,'.')=rtrim(d.title,'.')))";
+const chapterLabel = /^(?:kap|del|vedlegg)(?:\d+[a-zæøå]?|[ivxlcdm]+)$/iu;
 export const searchText = tool('norlaw_search_text', {
   title: 'Search Norwegian legislation text',
   annotations: readOnly,
@@ -241,8 +243,14 @@ export const searchText = tool('norlaw_search_text', {
       }
       const source = expression ? 'search_fts JOIN parts b ON b.id=search_fts.rowid' : 'parts b';
       const from = ` FROM ${source} JOIN active_documents d ON d.id=b.doc_id WHERE ${p.clauses.join(' AND ')}`;
-      const total =
-        db.prepare<{ n: number }>(`SELECT COUNT(*) AS n${from}`).get(...p.params)?.n ?? 0;
+      const countSql = expression
+        ? `WITH matched AS MATERIALIZED (
+              SELECT d.id AS doc_id, ${contentHitSql} AS content_hit${from}
+            )
+            SELECT COALESCE(SUM(CASE WHEN content_hits>0 THEN content_hits ELSE 1 END),0) AS n
+            FROM (SELECT SUM(content_hit) AS content_hits FROM matched GROUP BY doc_id)`
+        : `SELECT COUNT(*) AS n${from}`;
+      const total = db.prepare<{ n: number }>(countSql).get(...p.params)?.n ?? 0;
       const pagination = page(total, i.limit, i.offset, 200);
       type Row = DocumentRow & {
         heading: string | null;
@@ -253,17 +261,31 @@ export const searchText = tool('norlaw_search_text', {
       let rows: Row[] = [];
       if (i.offset < total) {
         const sql = expression
-          ? `WITH ranked AS MATERIALIZED (
+          ? `WITH matched AS MATERIALIZED (
                 SELECT b.id AS part_id, d.id AS doc_id, bm25(search_fts,4,2,1) AS score,
-                  d.ref_id, d.dok_id, d.record_id, b.position${from}
-                ORDER BY score, d.ref_id, d.dok_id, d.record_id, b.position LIMIT ? OFFSET ?
+                  ${contentHitSql} AS content_hit, d.ref_id, d.dok_id, d.record_id, b.position${from}
+              ),
+              collapsed AS (
+                SELECT part_id, doc_id, score, content_hit, ref_id, dok_id, record_id, position,
+                  ROW_NUMBER() OVER (PARTITION BY doc_id ORDER BY content_hit DESC, position ASC) AS doc_rn
+                FROM matched
+              ),
+              ranked AS MATERIALIZED (
+                SELECT part_id, doc_id, score, content_hit, ref_id, dok_id, record_id, position
+                FROM collapsed
+                WHERE content_hit=1 OR doc_rn=1
+                ORDER BY content_hit DESC, score, ref_id, dok_id, record_id, position LIMIT ? OFFSET ?
               )
               SELECT d.*, b.heading, b.label, b.source_path,
-                (SELECT snippet(search_fts,-1,'⟦','⟧',' … ',24) FROM search_fts
+                (SELECT CASE
+                  WHEN ranked.content_hit=0 THEN snippet(search_fts,0,'⟦','⟧',' … ',24)
+                  WHEN bm25(search_fts,0,0,1)<0 THEN snippet(search_fts,2,'⟦','⟧',' … ',24)
+                  ELSE snippet(search_fts,1,'⟦','⟧',' … ',24)
+                END FROM search_fts
                  WHERE search_fts.rowid=ranked.part_id AND search_fts MATCH ?) AS excerpt
               FROM ranked JOIN parts b ON b.id=ranked.part_id
               JOIN active_documents d ON d.id=ranked.doc_id
-              ORDER BY ranked.score, ranked.ref_id, ranked.dok_id, ranked.record_id, ranked.position`
+              ORDER BY ranked.content_hit DESC, ranked.score, ranked.ref_id, ranked.dok_id, ranked.record_id, ranked.position`
           : `SELECT d.*, b.heading, b.label, b.source_path,
                   CASE WHEN substr(b.plain_text,241,1)<>'' THEN substr(b.plain_text,1,240)||' …'
                   ELSE b.plain_text END AS excerpt${from}

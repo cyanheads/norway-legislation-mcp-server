@@ -25,10 +25,15 @@ const [
 ]);
 
 const citing = 'lov/2025-01-15-2';
+const aml = 'lov/2005-06-17-62';
+const titleOnlyAct = 'lov/2015-04-24-20';
+const secondTitleOnlyAct = 'lov/2016-05-20-10';
 const gazette = 'lovtidend-avd1-2024.tar.bz2';
 const laws = 'gjeldende-lover.tar.bz2';
 const instrument = { document: 'Prøvearkivloven' };
 const cites = { ...instrument, section: '§ 1' };
+const expectedTextRanking =
+  'Heading and body matches rank ahead of title-only matches, each ordered by local FTS5 BM25 (title 4, heading 2, body 1). Documents with only title matches return one hit at the earliest source position. Excerpts show matching body or heading text when present, otherwise the matching title, marking hits with ⟦ and ⟧.';
 
 beforeAll(async () => {
   await seedMirror();
@@ -38,14 +43,45 @@ beforeAll(async () => {
     <article class="legalArticle" data-name="§ 5"><h2>§ 5</h2><ul><li><p class="legalP">Vern følger <a href="/lov/2020-01-15-1/§1/ledd/2">§ 1 andre ledd</a> og <a href="/lov/2020-01-15-1/1">§ 1</a>.</p></li></ul></article>
     <article class="legalArticle" data-name="§ 6"><h2>§ 6</h2><p>Vern følger <a href="/lov/2020-01-15-1">Prøvearkivloven</a> eller <a href="/lov/2024-04-15-2/§1">en annen § 1</a>.</p></article>
     </section></section>`;
+  const amlBody = `<section data-name="kap12"><h2>Kapittel 12. Rett til permisjon</h2>
+    <article class="legalArticle" data-name="§12-2"><h3>§ 12-2. Svangerskapspermisjon</h3><p class="legalP">Arbeidstaker som er gravid har rett til permisjon i inntil tolv uker under svangerskapet.</p></article>
+    <article class="legalArticle" data-name="§12-6"><h3>§ 12-6. Delvis permisjon</h3><p class="legalP">Permisjon etter § 12-2 kan tas ut som delvis permisjon.</p></article>
+    </section>
+    <section data-name="kap14"><h2>Kapittel 14. Ansettelse mv.</h2>
+    <article class="legalArticle" data-name="§14-9"><h3>§ 14-9. Fast og midlertidig ansettelse</h3><p class="legalP">(1) Arbeidstaker skal ansettes fast.</p><p class="legalP">(2) Avtale om midlertidig ansettelse kan likevel inngås når arbeidet er av midlertidig karakter.</p></article>
+    </section>`;
+  const titleOnlyBody = `<h1>Lov om endringer i arbeidsmiljøloven og sosialtjenesteloven (adgang til midlertidig ansettelse mv. og vilkår om aktivitet for stønad til livsopphold).</h1>
+    <section data-name="kapII"><h2>II</h2>
+      <p>I lov 18. desember 2009 nr. 131 om sosiale tjenester i arbeids- og velferdsforvaltningen gjøres følgende endringer:</p>
+      <p>– – –</p>
+      <article class="futureLegalArticle" data-name="§20"><h3>§ 20. Bruk av vilkår</h3><p class="legalP">Det skal stilles vilkår om aktivitet for tildeling av økonomisk stønad.</p></article>
+    </section>
+    <section data-name="kapIII"><h2>III</h2>
+      <p>Endringene i <a href="/lov/2005-06-17-62/§14-9">arbeidsmiljøloven § 14-9</a> gjelder etter ikrafttredelsestidspunktet.</p>
+      <p>Loven trer i kraft fra den tid Kongen bestemmer.</p>
+    </section>`;
+  const secondTitleOnlyBody = `<section data-name="kapI"><h2>I</h2>
+      <article class="legalArticle" data-name="§1"><h3>§ 1. Oppheving</h3><p class="legalP">Reglene følger <a href="/lov/2005-06-17-62/§14-9">§ 14-9</a>.</p></article>
+      <article class="legalArticle" data-name="§2"><h3>§ 2. Overgang</h3><p class="legalP">Overgang følger også <a href="/lov/2005-06-17-62/§14-9">§ 14-9</a>.</p></article>
+    </section>`;
   db.transaction(() => {
-    for (const { filename, base, member, refId, markup } of [
-      { filename: laws, base: 'NL', member: 'nl/nl-20250115-002.xml', refId: citing, markup: body },
+    for (const { filename, base, member, refId, title, extraHeaders, markup } of [
+      {
+        filename: laws,
+        base: 'NL',
+        member: 'nl/nl-20250115-002.xml',
+        refId: citing,
+        title: 'Vern i prøvearkivet',
+        extraHeaders: '',
+        markup: body,
+      },
       {
         filename: laws,
         base: 'NL',
         member: 'nl/nl-20200115-001-test.xml',
         refId: 'lov/2020-01-15-1-test',
+        title: 'Vern i prøvearkivet',
+        extraHeaders: '',
         markup: '<p>Særskilt lovtekst.</p>',
       },
       {
@@ -53,7 +89,37 @@ beforeAll(async () => {
         base: 'LTI',
         member: 'lti/2024/nl-20240416-001.xml',
         refId: 'lov/2024-04-16-1',
+        title: 'Vern i prøvearkivet',
+        extraHeaders: '',
         markup: '<p>Vern følger <a href="/lov/2020-01-15-1/§1">§ 1</a>.</p>',
+      },
+      {
+        filename: laws,
+        base: 'NL',
+        member: 'nl/nl-20050617-062.xml',
+        refId: aml,
+        title: 'Lov om arbeidsmiljø, arbeidstid og stillingsvern mv. (arbeidsmiljøloven)',
+        extraHeaders: '<dd class="titleShort">Arbeidsmiljøloven – aml</dd>',
+        markup: amlBody,
+      },
+      {
+        filename: laws,
+        base: 'NL',
+        member: 'nl/nl-20150424-020.xml',
+        refId: titleOnlyAct,
+        title:
+          'Lov om endringer i arbeidsmiljøloven og sosialtjenesteloven (adgang til midlertidig ansettelse mv. og vilkår om aktivitet for stønad til livsopphold)',
+        extraHeaders: '',
+        markup: titleOnlyBody,
+      },
+      {
+        filename: laws,
+        base: 'NL',
+        member: 'nl/nl-20160520-010.xml',
+        refId: secondTitleOnlyAct,
+        title: 'Lov om oppheving av regler om midlertidig ansettelse',
+        extraHeaders: '',
+        markup: secondTitleOnlyBody,
       },
     ]) {
       const build = db
@@ -62,7 +128,7 @@ beforeAll(async () => {
         )
         .get(filename);
       if (!build) throw new Error('Expected an active fixture package.');
-      const html = `<header class="documentHeader"><dl><dd class="refid">${refId}</dd><dd class="dokid">${base}/${refId}</dd><dd class="title">Vern i prøvearkivet</dd><dd class="dateInForce">2024-05-01</dd></dl></header><main class="documentBody">${markup}</main>`;
+      const html = `<header class="documentHeader"><dl><dd class="refid">${refId}</dd><dd class="dokid">${base}/${refId}</dd><dd class="title">${title}</dd><dd class="dateInForce">2024-05-01</dd>${extraHeaders}</dl></header><main class="documentBody">${markup}</main>`;
       write(
         build.active_generation,
         parseDocument(html, { filename, member, lastModified: build.last_modified }),
@@ -120,8 +186,7 @@ it('preserves full-text expressions and the ranked text-only reply', async () =>
     offset: 0,
     nextOffset: 1,
     unresolved: [],
-    ranking:
-      'Local FTS5 BM25 weights title 4, heading 2 and body 1. Excerpts come from a matching title, heading or body and mark matches with ⟦ and ⟧.',
+    ranking: expectedTextRanking,
     groups: [
       {
         document: { refId: act },
@@ -257,6 +322,18 @@ it('reports unavailable targets without widening hits and validates link-only in
     'invalid_section_filter',
     'Supply only the section label',
   );
+  for (const target of [
+    { document: `${act} kapittel 2A` },
+    { document: act, section: 'kapittel 2A' },
+    { document: act, section: 'del 2A' },
+    { document: act, section: 'vedlegg 1A' },
+  ]) {
+    failure(
+      await runToolContract(searchText, { cites: target }),
+      'invalid_citation_target',
+      'Supply an instrument or one whole section',
+    );
+  }
 });
 
 it('retains date-code instrument lookups and ordinary absence guidance', async () => {
@@ -339,6 +416,144 @@ it('offers recovery for the filters actually used', async () => {
   success(await runToolContract(searchText, { query: 'zzznoresult', cites }), {
     total: 0,
     notice: expect.stringContaining('Try a broader text query'),
+  });
+});
+
+it('ranks heading and body matches ahead of collapsed title-only documents', async () => {
+  const full = searchText.output.parse(
+    success(await runToolContract(searchText, { query: 'midlertidig ansettelse', limit: 40 }), {
+      total: 3,
+      ranking: expectedTextRanking,
+    }),
+  );
+  const flat = full.groups.flatMap(({ document, hits }) =>
+    hits.map((hit) => ({ refId: document.refId, ...hit })),
+  );
+  // Real heading/body match in aml § 14-9 ranks ahead of both title-only acts.
+  expect(flat[0]).toMatchObject({
+    refId: aml,
+    label: '§14-9',
+    position: 1,
+    snippet: expect.stringMatching(/⟦midlertidig⟧ ⟦ansettelse⟧/i),
+  });
+  // lov/2015-04-24-20 has an <h1> title-echo [0], unlabelled blocks, and § 20 — collapses to 1 hit at [0].
+  const collapsedEcho = flat.filter((h) => h.refId === titleOnlyAct);
+  expect(collapsedEcho).toHaveLength(1);
+  expect(collapsedEcho[0]).toMatchObject({
+    locator: { sourcePath: [0] },
+    snippet: expect.stringContaining('⟦midlertidig⟧ ⟦ansettelse⟧'),
+  });
+  expect(collapsedEcho[0]?.position).toBeGreaterThan(1);
+  // Second title-only act collapses its group heading and two sections to one hit at its earliest part [0, 0].
+  const collapsedSecond = flat.filter((h) => h.refId === secondTitleOnlyAct);
+  expect(collapsedSecond).toHaveLength(1);
+  expect(collapsedSecond[0]).toMatchObject({
+    locator: { sourcePath: [0, 0] },
+    snippet: 'Lov om oppheving av regler om ⟦midlertidig⟧ ⟦ansettelse⟧',
+  });
+  // Paging over collapsed hits matches the full ordering, global positions, and nextOffset.
+  const pageTwo = searchText.output.parse(
+    success(
+      await runToolContract(searchText, { query: 'midlertidig ansettelse', limit: 1, offset: 1 }),
+      { total: 3, limit: 1, offset: 1, nextOffset: 2 },
+    ),
+  );
+  const expectedSecond = full.groups.flatMap(({ hits }) => hits).find((hit) => hit.position === 2);
+  expect(expectedSecond).toBeDefined();
+  expect(pageTwo.groups[0]?.hits[0]).toEqual(expectedSecond);
+  // Past-end offset skips ranking/snippet queries and preserves the collapsed total.
+  const db = await store.raw();
+  const prepare = vi.spyOn(db, 'prepare');
+  try {
+    success(
+      await runToolContract(searchText, { query: 'midlertidig ansettelse', limit: 201, offset: 3 }),
+      { total: 3, limit: 200, requestedLimit: 201, offset: 3, groups: [] },
+    );
+    const searchStatements = prepare.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => sql.includes('search_fts'));
+    expect(searchStatements).toHaveLength(1);
+    expect(searchStatements[0]).not.toContain('snippet(');
+  } finally {
+    prepare.mockRestore();
+  }
+});
+
+it('drops title-only parts when a document also has heading or body hits and selects content excerpts on cross-column AND', async () => {
+  // Mixed doc: lov/2015-04-24-20 matches title + <h1> echo on "midlertidig" AND § 20 body on "stønad".
+  success(
+    await runToolContract(searchText, {
+      query: 'midlertidig OR stønad',
+      documents: [titleOnlyAct],
+    }),
+    {
+      total: 1,
+      groups: [
+        {
+          document: { refId: titleOnlyAct },
+          hits: [
+            {
+              position: 1,
+              label: '§20',
+              snippet: expect.stringContaining('⟦stønad⟧'),
+            },
+          ],
+        },
+      ],
+    },
+  );
+  // Cross-column AND: 1 title match ("arbeidsmiljøloven") + 1 body match ("permisjon") returns body excerpt, not title.
+  const cross = searchText.output.parse(
+    success(await runToolContract(searchText, { query: 'arbeidsmiljøloven permisjon' }), {
+      total: 3,
+    }),
+  );
+  const amlGroup = cross.groups.find((g) => g.document.refId === aml);
+  expect(amlGroup?.hits).toHaveLength(3);
+  const sec122 = amlGroup?.hits.find((h) => h.label === '§12-2');
+  expect(sec122?.snippet).toMatch(/⟦permisjon⟧/i);
+  expect(sec122?.snippet).not.toContain('⟦arbeidsmiljøloven⟧');
+  // Unlabelled chapter heading block [0, 0] ("Kapittel 12. Rett til permisjon") also gets its body excerpt, not the doc title.
+  const chap12 = amlGroup?.hits.find((h) => !h.label);
+  expect(chap12?.snippet).toContain('Kapittel 12. Rett til ⟦permisjon⟧');
+  // Combined query + cites collapses title-only citing passages per document (2 citing sections in secondTitleOnlyAct -> 1 hit at §1).
+  const citedQuery = {
+    query: 'midlertidig ansettelse',
+    cites: { document: 'arbeidsmiljøloven', section: '§ 14-9' },
+  };
+  const cited = searchText.output.parse(
+    success(await runToolContract(searchText, citedQuery), { total: 2 }),
+  );
+  expect(cited.groups.map((g) => ({ refId: g.document.refId, count: g.hits.length }))).toEqual([
+    { refId: secondTitleOnlyAct, count: 1 },
+    { refId: titleOnlyAct, count: 1 },
+  ]);
+  expect(cited.groups[0]?.hits[0]).toMatchObject({
+    label: '§1',
+    position: 1,
+    snippet: 'Lov om oppheving av regler om ⟦midlertidig⟧ ⟦ansettelse⟧',
+  });
+  success(await runToolContract(searchText, { ...citedQuery, limit: 1, offset: 1 }), {
+    total: 2,
+    limit: 1,
+    offset: 1,
+    groups: [
+      {
+        document: { refId: titleOnlyAct },
+        hits: [
+          {
+            position: 2,
+            snippet: expect.stringContaining('⟦midlertidig⟧ ⟦ansettelse⟧'),
+          },
+        ],
+      },
+    ],
+  });
+  success(await runToolContract(searchText, { ...citedQuery, limit: 1, offset: 2 }), {
+    total: 2,
+    limit: 1,
+    offset: 2,
+    groups: [],
   });
 });
 

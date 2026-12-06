@@ -443,7 +443,10 @@ describe('with active source packages', () => {
       const searchStatements = prepare.mock.calls
         .map(([sql]) => sql)
         .filter((sql) => sql.includes('search_fts'));
-      expect(searchStatements).toEqual([expect.stringContaining('SELECT COUNT(*)')]);
+      expect(searchStatements).toHaveLength(1);
+      expect(searchStatements[0]).toContain('GROUP BY doc_id');
+      expect(searchStatements[0]).not.toContain('snippet(');
+      expect(searchStatements[0]).not.toContain('ROW_NUMBER()');
     } finally {
       prepare.mockRestore();
     }

@@ -27,6 +27,7 @@ const [
 ]);
 
 const refId = 'lov/2025-01-15-2';
+const secondRefId = 'lov/2025-01-15-3';
 const filename = 'gjeldende-lover.tar.bz2';
 
 beforeAll(async () => {
@@ -49,19 +50,28 @@ beforeAll(async () => {
       <section id="duplikat" data-name="duplikat"><p>Første duplikat.</p></section>
       <section data-name="duplikat"><p>Andre duplikat.</p></section>
     </main></body></html>`;
+  const secondHtml = `<html lang="nb"><body><header class="documentHeader"><dl>
+    <dd class="refid">${secondRefId}</dd><dd class="dokid">NL/${secondRefId}</dd>
+    <dd class="title">Lov om stikktittel del to</dd><dd class="dateInForce">2024-05-01</dd>
+    </dl></header><main class="documentBody">
+      <article class="legalArticle" data-name="§1"><h2>§ 1</h2><p>Første del uten søkeord.</p></article>
+      <article class="legalArticle" data-name="§2"><h2>§ 2</h2><p>Andre del uten søkeord.</p></article>
+    </main></body></html>`;
   db.transaction(() => {
-    documentWriter(db)(
-      build.active_generation,
-      parseDocument(html, {
-        filename,
-        member: 'nl/nl-20250115-002.xml',
-        lastModified: build.last_modified,
-      }),
-    );
-    db.prepare(`INSERT INTO search_units(id,doc_id,title,heading,body)
-      SELECT p.id,p.doc_id,d.title,COALESCE(p.heading,''),p.plain_text
-      FROM parts p JOIN active_documents d ON d.id = p.doc_id
-      WHERE d.ref_id = ? AND p.searchable = 1 AND p.plain_text <> ''`).run(refId);
+    const write = documentWriter(db);
+    for (const [id, member, markup] of [
+      [refId, 'nl/nl-20250115-002.xml', html],
+      [secondRefId, 'nl/nl-20250115-003.xml', secondHtml],
+    ] as const) {
+      write(
+        build.active_generation,
+        parseDocument(markup, { filename, member, lastModified: build.last_modified }),
+      );
+      db.prepare(`INSERT INTO search_units(id,doc_id,title,heading,body)
+        SELECT p.id,p.doc_id,d.title,COALESCE(p.heading,''),p.plain_text
+        FROM parts p JOIN active_documents d ON d.id = p.doc_id
+        WHERE d.ref_id = ? AND p.searchable = 1 AND p.plain_text <> ''`).run(id);
+    }
   });
 });
 
@@ -121,19 +131,51 @@ it('resolves an exact authored group string and preserves ambiguous and malforme
   });
 });
 
-it('uses an excerpt from a matching column for paged title-only hits', async () => {
+it('collapses title-only documents to one hit and uses a matching column excerpt across pages', async () => {
   matchingPayload(
     await runToolContract(searchText, {
       query: 'stikktittel',
       documents: [refId],
+    }),
+    {
+      total: 1,
+      groups: [
+        {
+          document: { refId },
+          hits: [{ position: 1, label: 'gdpr/a1', snippet: 'Lov om ⟦stikktittel⟧' }],
+        },
+      ],
+    },
+  );
+  matchingPayload(
+    await runToolContract(searchText, {
+      query: 'stikktittel',
+      documents: [refId, secondRefId],
       limit: 1,
       offset: 1,
     }),
     {
-      total: 4,
+      total: 2,
       limit: 1,
       offset: 1,
-      groups: [{ document: { refId }, hits: [{ position: 2, snippet: 'Lov om ⟦stikktittel⟧' }] }],
+      groups: [
+        {
+          document: { refId: secondRefId },
+          hits: [{ position: 2, label: '§1', snippet: 'Lov om ⟦stikktittel⟧ del to' }],
+        },
+      ],
+    },
+  );
+  matchingPayload(
+    await runToolContract(searchText, {
+      query: 'stikktittel prøveceller',
+      documents: [refId],
+      limit: 1,
+      offset: 0,
+    }),
+    {
+      total: 2,
+      groups: [{ hits: [{ position: 1, snippet: expect.stringMatching(/⟦prøveceller⟧/i) }] }],
     },
   );
   matchingPayload(
@@ -151,10 +193,10 @@ it('uses an excerpt from a matching column for paged title-only hits', async () 
   matchingPayload(
     await runToolContract(searchText, {
       query: 'stikktittel',
-      documents: [refId],
+      documents: [refId, secondRefId],
       limit: 201,
       offset: 5,
     }),
-    { total: 4, limit: 200, requestedLimit: 201, offset: 5, groups: [] },
+    { total: 2, limit: 200, requestedLimit: 201, offset: 5, groups: [] },
   );
 });
