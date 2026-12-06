@@ -130,14 +130,22 @@ export function selectPart(
   }
   const label = groupKey(query.label);
   const path = query.chapterPath?.map(groupKey);
-  let anchors = parts.filter(
-    (part) =>
-      (query.elementId
-        ? (part.elementId === query.elementId || part.absoluteAddress === query.elementId) &&
-          (query.label === query.elementId || matchesLabel(part, label))
-        : (part.kind === 'group' || part.kind === 'provision') && matchesLabel(part, label)) &&
-      (!path || equal(part.chapterPath.map(groupKey), path)),
-  );
+  const inPath = (part: Part) => !path || equal(part.chapterPath.map(groupKey), path);
+  const byLabel = (part: Part) =>
+    (part.kind === 'group' || part.kind === 'provision') &&
+    matchesLabel(part, label) &&
+    inPath(part);
+  let anchors = query.elementId
+    ? parts.filter(
+        (part) =>
+          (part.elementId === query.elementId || part.absoluteAddress === query.elementId) &&
+          (query.label === query.elementId || matchesLabel(part, label)) &&
+          inPath(part),
+      )
+    : parts.filter(byLabel);
+  if (!anchors.length && query.elementId && query.elementId === query.label) {
+    anchors = parts.filter(byLabel);
+  }
   if (query.chapterPath && anchors.length > 1) {
     const authoredPath = query.chapterPath.map(normalizePartLabel);
     const samePath = anchors.filter((part) => equal(part.chapterPath, authoredPath));
@@ -317,8 +325,9 @@ export function partText(
     ...(part.commencement !== undefined && { commencement: part.commencement }),
     links: part.links,
     changeNotes: changeNotes.map(
-      ({ commencement, noteClause: _clause, modifiesAmendmentRefId, ...note }) => ({
+      ({ commencement, noteClause, modifiesAmendmentRefId, ...note }) => ({
         ...note,
+        raw: noteClause ?? note.raw,
         ...(modifiesAmendmentRefId && { modifiesAmendmentRefId }),
         ...(commencement && { effectDates: commencement.dates }),
       }),

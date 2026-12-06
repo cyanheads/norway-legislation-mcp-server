@@ -219,6 +219,7 @@ it('keeps the principal replacement Act in default search and retains its amendm
     items: [
       {
         amendingRefId: 'lov/2005-06-17-62',
+        kind: 'amendment',
         evidence: [
           {
             source: 'announcement_header',

@@ -8,14 +8,23 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 const directory = await mkdtemp(join(tmpdir(), 'norlaw-citation-metadata-'));
 vi.stubEnv('NORLAW_MIRROR_DIR', directory);
-const [{ store }, { act, seedMirror }, { lookupCitation }, { searchDocuments }] = await Promise.all(
-  [
-    import('@/mirror/store.js'),
-    import('./mirror-fixture.js'),
-    import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
-    import('@/mcp-server/tools/definitions/search-documents.tool.js'),
-  ],
-);
+const [
+  { store },
+  { parseDocument },
+  { documentWriter },
+  { documentParts, selectPart },
+  { act, seedMirror },
+  { lookupCitation },
+  { searchDocuments },
+] = await Promise.all([
+  import('@/mirror/store.js'),
+  import('@/domain/parse-document.js'),
+  import('@/mirror/write-document.js'),
+  import('@/lookup/select-part.js'),
+  import('./mirror-fixture.js'),
+  import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
+  import('@/mcp-server/tools/definitions/search-documents.tool.js'),
+]);
 
 beforeAll(seedMirror);
 afterAll(async () => {
@@ -126,5 +135,84 @@ it('requires every title and place token, with fixed SQL for each filter', async
   expect(invalid.content).toContainEqual({
     type: 'text',
     text: expect.stringContaining('Supply at least one letter or digit in search terms.'),
+  });
+});
+
+it('resolves named-group URL anchors by label when elementId differs while keeping exact elementId priority', async () => {
+  const db = await store.raw();
+  const build = '2025-11-01T00:00:00.000Z';
+  const filename = 'gjeldende-lover.tar.bz2';
+  const generation = Number(
+    db
+      .prepare<{ active_generation: number }>(
+        'SELECT active_generation FROM packages WHERE filename = ?',
+      )
+      .get(filename)?.active_generation,
+  );
+  const write = documentWriter(db);
+  db.transaction(() => {
+    write(
+      generation,
+      parseDocument(
+        `<html lang="nb"><header class="documentHeader"><dl><dd class="refid">lov/2018-06-15-38</dd><dd class="dokid">NL/lov/2018-06-15-38</dd><dd class="title">Personopplysningsloven</dd><dd class="dateInForce">2018-07-20</dd></dl></header><main class="documentBody"><section data-name="gdpr" id="kapittel-10"><h1>GDPR</h1><article class="legalArticle" data-name="gdpr/a6" id="kapittel-10-artikkel-6"><h2>Artikkel 6</h2><p class="legalP">Behandlingens lovlighet.</p></article></section><section data-name="vedlegg" id="vedlegg-id"><h1>Vedlegg</h1></section><section data-name="vedlegg-id" id="annet-id"><h1>Label kollisjon</h1></section></main></html>`,
+        { filename, member: 'nl/nl-20180615-038.xml', lastModified: build },
+      ),
+    );
+    write(
+      generation,
+      parseDocument(
+        `<html lang="nb"><header class="documentHeader"><dl><dd class="refid">lov/1992-11-27-109</dd><dd class="dokid">NL/lov/1992-11-27-109</dd><dd class="title">EØS-loven</dd><dd class="dateInForce">1994-01-01</dd></dl></header><main class="documentBody"><section data-name="eøsl" id="kapittel-1"><h1>Avtale om EØS</h1><article class="legalArticle" data-name="eøsl/a1" id="kapittel-1-artikkel-1"><h2>Artikkel 1</h2><p class="legalP">Formål.</p></article></section></main></html>`,
+        { filename, member: 'nl/nl-19921127-109.xml', lastModified: build },
+      ),
+    );
+  });
+
+  verifySurfaces(
+    await runToolContract(lookupCitation, {
+      citations: [
+        'https://lovdata.no/lov/2018-06-15-38/gdpr',
+        '/lov/2018-06-15-38/GDPR',
+        'https://lovdata.no/lov/1992-11-27-109/eøsl',
+        'https://lovdata.no/lov/2018-06-15-38/vedlegg-id',
+      ],
+    }),
+    {
+      results: [
+        {
+          outcome: 'found',
+          availability: 'found',
+          provision: { label: 'gdpr', elementId: 'gdpr' },
+          provisionCitation: { label: 'gdpr', elementId: 'kapittel-10' },
+        },
+        {
+          outcome: 'found',
+          availability: 'found',
+          provision: { label: 'GDPR', elementId: 'GDPR' },
+          provisionCitation: { label: 'gdpr', elementId: 'kapittel-10' },
+        },
+        {
+          outcome: 'found',
+          availability: 'found',
+          provision: { label: 'eøsl', elementId: 'eøsl' },
+          provisionCitation: { label: 'eøsl', elementId: 'kapittel-1' },
+        },
+        {
+          outcome: 'found',
+          availability: 'found',
+          provisionCitation: { label: 'vedlegg', elementId: 'vedlegg-id' },
+        },
+      ],
+    },
+  );
+
+  const doc = db
+    .prepare<Parameters<typeof documentParts>[1]>(
+      "SELECT * FROM active_documents WHERE ref_id = 'lov/2018-06-15-38'",
+    )
+    .get();
+  if (!doc) throw new Error('Expected seeded GDPR document');
+  const parts = documentParts(db, doc);
+  expect(selectPart(parts, doc, { label: 'gdpr', elementId: 'wrong-id' })).toEqual({
+    kind: 'not_found',
   });
 });

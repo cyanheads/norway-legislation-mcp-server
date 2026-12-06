@@ -94,9 +94,21 @@ const version = z
       .describe('Corrections and withdrawals.'),
   })
   .describe('A published version of the amending instrument.');
+const commencementQualifier = '(?:(?:delt|delvis|utsatt|utsett|ny)\\s+)?';
+const commencementNoun = 'ikraft(?:t?setting|setjing|t?red(?:else|ing|en)|settelse|setning)';
+const commencementTitle = new RegExp(
+  `^(?:${commencementQualifier}${commencementNoun}\\b|(?:meddelelse|melding|vedtak|beslutning|forskrift)\\s+om\\s+${commencementQualifier}ikraft|vedtak\\s+om\\s+(?:endring(?:er|ar)?\\s+(?:av|i)|opphev(?:else|ing)\\s+av)\\s+(?:vedtak\\s+om\\s+)?${commencementQualifier}ikraft|endring(?:er|ar)?\\s+(?:av|i)\\s+${commencementQualifier}ikraft|(?:frem|fram)skynd(?:ing|else)\\s+av\\s+ikraft|utsett(?:else|ing)\\s+av\\s+ikraft)`,
+  'iu',
+);
+
 const row = z
   .object({
     amendingRefId: z.string().describe('Amending instrument reference.'),
+    kind: z
+      .enum(['amendment', 'commencement'])
+      .describe(
+        'Whether this row represents an amending instrument or an announcement-header-only commencement resolution.',
+      ),
     title: z
       .string()
       .optional()
@@ -206,6 +218,7 @@ export const listAmendments = tool('norlaw_list_amendments', {
         if (!group) {
           group = {
             amendingRefId: id,
+            kind: 'amendment',
             status: 'unknown',
             statusBasis: 'unavailable',
             effectiveDates: [],
@@ -297,6 +310,13 @@ export const listAmendments = tool('norlaw_list_amendments', {
         }
         g.sources = [...new Set(g.evidence.map((entry) => entry.source))];
         const pref = g.records.find((v) => !v.withdrawn) ?? g.records[0];
+        g.kind =
+          g.sources.length === 1 &&
+          g.sources[0] === 'announcement_header' &&
+          pref?.title !== undefined &&
+          commencementTitle.test(pref.title.trim())
+            ? 'commencement'
+            : 'amendment';
         g.title = pref?.title;
         g.promulgationDate = pref?.promulgationDate;
         const operative = g.records.filter((v) => !v.withdrawn);

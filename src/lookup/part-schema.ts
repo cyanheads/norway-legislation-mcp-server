@@ -126,7 +126,11 @@ export const partTextSchema = partCitationSchema
             type: z
               .enum(['note', 'announcement_header', 'structured_target'])
               .describe('Source evidence type.'),
-            raw: z.string().describe('Authored change evidence.'),
+            raw: z
+              .string()
+              .describe(
+                'Change-note clause for this amending act, or the full authored note when unsplit.',
+              ),
             effectDates: z
               .array(z.string())
               .optional()

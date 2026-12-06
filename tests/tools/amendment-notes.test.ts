@@ -57,7 +57,12 @@ beforeAll(async () => {
         act,
         'NL',
         'Arbeidsmiljøloven',
-        `<section data-name="Kapittel 14"><div>${section('14-9', note(amlNote))}${section('14-10', note(`${actLink(modifier, '17 juni 2022 nr. 42')} (i kraft straks).`))}</div></section>`,
+        `<section data-name="Kapittel 14"><div>${section(
+          '14-1 a',
+          note(
+            `Tilføyd ved lov ${actLink('lov/2013-06-14-32', '14 juni 2013 nr. 32')} (ikr. 1 jan 2014 iflg. ${actLink('forskrift/2013-06-14-617', 'res. 14 juni 2013 nr. 617')}), opphevet ved lov ${actLink(next, '17 mars 2023 nr. 3')} (i kraft 1 jan 2024 iflg. ${actLink('forskrift/2023-03-17-341', 'res. 17 mars 2023 nr. 341')}).`,
+          ),
+        )}${section('14-9', note(amlNote))}${section('14-10', note(`${actLink(modifier, '17 juni 2022 nr. 42')} (i kraft straks).`))}</div></section>`,
         '',
       ],
       [
@@ -427,4 +432,312 @@ it('preserves amendment paging and reports invalid or unavailable scope on both 
     type: 'text',
     text: expect.stringContaining('norlaw_list_reference'),
   });
+});
+
+it('attaches comma-joined, Nynorsk, and bold pending change verbs to their own clauses (#32)', async () => {
+  const result = await list({ document: act, section: '§ 14-1a' });
+  const added = result.items.find((item) => item.amendingRefId === 'lov/2013-06-14-32');
+  const repealed = result.items.find((item) => item.amendingRefId === next);
+  expect(added?.evidence[0]?.wording).toBe(
+    'Tilføyd ved lov [14 juni 2013 nr. 32](<https://lovdata.no/lov/2013-06-14-32>) (ikr. 1 jan 2014 iflg. [res. 14 juni 2013 nr. 617](<https://lovdata.no/forskrift/2013-06-14-617>))',
+  );
+  expect(repealed?.evidence[0]?.wording).toBe(
+    'opphevet ved lov [17 mars 2023 nr. 3](<https://lovdata.no/lov/2023-03-17-3>) (i kraft 1 jan 2024 iflg. [res. 17 mars 2023 nr. 341](<https://lovdata.no/forskrift/2023-03-17-341>)).',
+  );
+
+  const parseNote = (body: string, ref = 'lov/1981-04-08-7') =>
+    parseDocument(
+      `<html lang="nn"><header class="documentHeader"><dl><dd class="refid">${ref}</dd><dd class="dokid">NL/${ref}</dd><dd class="title">Testlov</dd></dl></header><main class="documentBody">${section('1', note(body))}</main></html>`,
+      { filename, member: 'nl/test.xml', lastModified: build },
+    ).amendments;
+
+  const nynorsk = parseNote(
+    `Føyd til ved lov ${actLink('lov/2004-11-26-74', '26 nov 2004 nr. 74')} (ikr. 1 des 2004), endra med lov ${actLink('lov/2006-06-09-17', '9 juni 2006 nr. 17')}, oppheva med lov ${actLink('lov/2007-06-29-92', '29 juni 2007 nr. 92')} (ikr. 1 juli 2007).`,
+  );
+  expect(nynorsk.map((item) => [item.amendingRefId, item.noteClause])).toEqual([
+    [
+      'lov/2004-11-26-74',
+      'Føyd til ved lov [26 nov 2004 nr. 74](<https://lovdata.no/lov/2004-11-26-74>) (ikr. 1 des 2004)',
+    ],
+    [
+      'lov/2006-06-09-17',
+      'endra med lov [9 juni 2006 nr. 17](<https://lovdata.no/lov/2006-06-09-17>)',
+    ],
+    [
+      'lov/2007-06-29-92',
+      'oppheva med lov [29 juni 2007 nr. 92](<https://lovdata.no/lov/2007-06-29-92>) (ikr. 1 juli 2007).',
+    ],
+  ]);
+
+  const variants = parseNote(
+    `Tilføyet ved lov ${actLink('lov/2020-01-01-1', '1 jan 2020 nr. 1')}, føyt til med lov ${actLink('lov/2021-01-01-2', '1 jan 2021 nr. 2')}, endrast ved lov ${actLink('lov/2022-01-01-3', '1 jan 2022 nr. 3')}, tilføyes ved lov ${actLink('lov/2023-01-01-4', '1 jan 2023 nr. 4')}, tilføyast ved lov ${actLink('lov/2024-01-01-5', '1 jan 2024 nr. 5')}, føyes til ved lov ${actLink('lov/2025-01-01-6', '1 jan 2025 nr. 6')}, føyast til ved lov ${actLink('lov/2025-06-01-7', '1 juni 2025 nr. 7')}, oppheves ved lov ${actLink('lov/2026-01-01-8', '1 jan 2026 nr. 8')}, opphevast ved lov ${actLink('lov/2026-06-01-9', '1 juni 2026 nr. 9')}.`,
+  );
+  expect(variants.map((item) => item.noteClause?.split(' [')[0])).toEqual([
+    'Tilføyet ved lov',
+    'føyt til med lov',
+    'endrast ved lov',
+    'tilføyes ved lov',
+    'tilføyast ved lov',
+    'føyes til ved lov',
+    'føyast til ved lov',
+    'oppheves ved lov',
+    'opphevast ved lov',
+  ]);
+
+  const pendingBold = parseNote(
+    `Endret ved lov ${actLink('lov/1992-07-17-100', '17 juli 1992 nr. 100')}. <strong>Endres</strong> ved lov ${actLink('lov/2013-06-14-44', '14 juni 2013 nr. 44')} (ikr. fra den tid Kongen bestemmer).`,
+    'lov/1981-05-22-25',
+  );
+  expect(pendingBold.map((item) => [item.amendingRefId, item.noteClause])).toEqual([
+    [
+      'lov/1992-07-17-100',
+      'Endret ved lov [17 juli 1992 nr. 100](<https://lovdata.no/lov/1992-07-17-100>).',
+    ],
+    [
+      'lov/2013-06-14-44',
+      '**Endres** ved lov [14 juni 2013 nr. 44](<https://lovdata.no/lov/2013-06-14-44>) (ikr. fra den tid Kongen bestemmer).',
+    ],
+  ]);
+
+  const afterModifier = parseNote(
+    `Endret ved lover ${actLink(parent, '18 mars 2022 nr. 10')} (i kraft 1 juli 2022 iflg. ${actLink(resolution, 'res. 18 mars 2022 nr. 412')}, endring endret ved lov ${actLink(modifier, '17 juni 2022 nr. 42')}), endret ved lover ${actLink(next, '17 mars 2023 nr. 3')} (i kraft 1 jan 2024).`,
+    act,
+  );
+  expect(afterModifier).toMatchObject([
+    {
+      amendingRefId: parent,
+      commencement: { dates: ['2022-07-01'] },
+      noteClause: expect.stringMatching(/17 juni 2022 nr\. 42.*?\)\)$/),
+    },
+    {
+      amendingRefId: modifier,
+      modifiesAmendmentRefId: parent,
+      commencement: { dates: ['2022-07-01'] },
+    },
+    {
+      amendingRefId: next,
+      commencement: { dates: ['2024-01-01'] },
+      noteClause:
+        'endret ved lover [17 mars 2023 nr. 3](<https://lovdata.no/lov/2023-03-17-3>) (i kraft 1 jan 2024).',
+    },
+  ]);
+
+  const nynorskModifier = parseNote(
+    `Endra med ${actLink('lov/1962-03-09-1', 'lover 9 mars 1962 nr. 1')}, ${actLink('lov/2005-06-17-90', '17 juni 2005 nr. 90')} (ikr. 1 jan 2008 iflg. ${actLink('forskrift/2007-01-26-88', 'res. 26 jan 2007 nr. 88')}, endring endra med ${actLink('lov/2007-01-26-3', 'lov 26 jan 2007 nr. 3')}).`,
+    'lov/1959-12-18-1',
+  );
+  expect(nynorskModifier).toMatchObject([
+    { amendingRefId: 'lov/1962-03-09-1' },
+    { amendingRefId: 'lov/2005-06-17-90', commencement: { dates: ['2008-01-01'] } },
+    {
+      amendingRefId: 'lov/2007-01-26-3',
+      modifiesAmendmentRefId: 'lov/2005-06-17-90',
+      commencement: { dates: ['2008-01-01'] },
+    },
+  ]);
+});
+
+it('keeps parenthetical transitional-rule links to the amending act as supporting text', () => {
+  const ftrl = 'lov/1997-02-28-19';
+  const html = `<html lang="nb"><header class="documentHeader"><dl><dd class="refid">${ftrl}</dd><dd class="dokid">NL/${ftrl}</dd><dd class="title">Folketrygdloven</dd></dl></header><main class="documentBody">${section(
+    '14-9',
+    note(
+      `Endret ved lover ${actLink('lov/2022-03-18-11', '18 mars 2022 nr. 11')} (i kraft 2 aug 2022 iflg. ${actLink('forskrift/2022-03-18-416', 'res. 18 mars 2022 nr. 416')}, se endringsloven del III for overgangsregler), ${actLink('lov/2024-05-14-21', '14 mai 2024 nr. 21')} (i kraft 1 juli 2024 iflg. ${actLink('forskrift/2024-05-14-772', 'res. 14 mai 2024 nr. 772')}, se endringslovens <a href="/lov/2024-05-14-21/kapIII">del III</a> for overgangsregel).`,
+    ),
+  )}${section(
+    '14-10',
+    note(
+      `Føyd til ved lov ${actLink('lov/2009-06-19-98', '19 juni 2009 nr. 98')} (ikr. 1 juli 2009 iflg. ${actLink('forskrift/2009-06-26-848', 'res. 26 juni 2009 nr. 848')}, sjå lovas <a href="/lov/2009-06-19-98/kapIX">IX</a>), oppheva med lov ${actLink('lov/2015-06-19-65', '19 juni 2015 nr. 65')}.`,
+    ),
+  )}</main></html>`;
+  const parsed = parseDocument(html, { filename, member: 'nl/ftrl.xml', lastModified: build });
+  const s149 = parsed.amendments.filter((item) => item.section === '§14-9');
+  expect(s149.map((item) => item.amendingRefId)).toEqual([
+    'lov/2022-03-18-11',
+    'lov/2024-05-14-21',
+  ]);
+  expect(s149[1]).toMatchObject({
+    amendingRefId: 'lov/2024-05-14-21',
+    commencement: { dates: ['2024-07-01'] },
+    noteClause:
+      '[14 mai 2024 nr. 21](<https://lovdata.no/lov/2024-05-14-21>) (i kraft 1 juli 2024 iflg. [res. 14 mai 2024 nr. 772](<https://lovdata.no/forskrift/2024-05-14-772>), se endringslovens [del III](<https://lovdata.no/lov/2024-05-14-21/kapIII>) for overgangsregel).',
+  });
+  const s1410 = parsed.amendments.filter((item) => item.section === '§14-10');
+  expect(s1410.map((item) => item.amendingRefId)).toEqual([
+    'lov/2009-06-19-98',
+    'lov/2015-06-19-65',
+  ]);
+  expect(s1410[0]?.noteClause).toContain(
+    'sjå lovas [IX](<https://lovdata.no/lov/2009-06-19-98/kapIX>)',
+  );
+  expect(s1410[1]?.noteClause).toBe(
+    'oppheva med lov [19 juni 2015 nr. 65](<https://lovdata.no/lov/2015-06-19-65>).',
+  );
+});
+
+it('classifies announcement-header-only commencement resolutions while keeping amendments intact (#33)', async () => {
+  const db = await store.raw();
+  const target = 'lov/2020-05-01-99';
+  const generation = Number(
+    db
+      .prepare<{ active_generation: number }>(
+        'SELECT active_generation FROM packages WHERE filename = ?',
+      )
+      .get(filename)?.active_generation,
+  );
+  const cases: readonly [string, string, 'commencement' | 'amendment', boolean?][] = [
+    [
+      'forskrift/2023-06-16-943',
+      'Ikraftsetting av lov 16. juni 2023 nr. 37 om endringer i arbeidsmiljøloven',
+      'commencement',
+    ],
+    ['forskrift/2023-06-16-944', 'Ikrafttsetting av lov 16. juni 2023 nr. 37', 'commencement'],
+    ['forskrift/2023-06-16-945', 'Ikraftsetjing av lov 16. juni 2023 nr. 37', 'commencement'],
+    ['forskrift/2023-06-16-946', 'Ikrafttredelse av lov 16. juni 2023 nr. 37', 'commencement'],
+    ['forskrift/2023-06-16-947', 'Ikraftredelse av lov 16. juni 2023 nr. 37', 'commencement'],
+    ['forskrift/2023-06-16-948', 'Ikrafttreden av lov 16. juni 2023 nr. 37', 'commencement'],
+    ['forskrift/2023-06-16-949', 'Ikraftsettelse av lov 16. juni 2023 nr. 37', 'commencement'],
+    ['forskrift/2023-06-16-950', 'Delt ikraftsetting av lov 16. juni 2023 nr. 37', 'commencement'],
+    [
+      'forskrift/2023-06-16-951',
+      'Delvis ikrafttredelse av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-952',
+      'Utsatt ikrafttredelse av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-953',
+      'Meddelelse om ikrafttredelse av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-954',
+      'Vedtak om utsatt ikrafttredelse av forskrift 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-955',
+      'Beslutning om ny ikraftsetting av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-956',
+      'Forskrift om delt ikrafttredelse av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-957',
+      'Endring av delt ikraftsetting av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-958',
+      'Endring i ikraftsetting av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-959',
+      'Fremskynding av ikrafttredelse av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-960',
+      'Utsettelse av ikrafttredelse av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'forskrift/2023-06-16-961',
+      'Vedtak om endring i ikrafttredelse av lov 16. juni 2023 nr. 37',
+      'commencement',
+    ],
+    [
+      'lov/2015-06-19-65',
+      'Lov om ikraftsetting av straffeloven 2005 (straffelovens ikraftsettingslov)',
+      'amendment',
+    ],
+    [
+      'forskrift/2023-06-16-962',
+      'Forskrift om endring i forskrift om kapitalkrav (utsatt ikrafttredelse)',
+      'amendment',
+    ],
+    ['forskrift/2023-06-16-963', 'Ikraftsetting av lov med note-evidens', 'amendment'],
+    ['forskrift/2023-06-16-964', 'Ikraftsetting av lov med strukturert endring', 'amendment', true],
+  ];
+  const write = documentWriter(db);
+  db.transaction(() => {
+    write(
+      generation,
+      parseDocument(
+        `<html lang="nb"><header class="documentHeader"><dl><dd class="refid">${target}</dd><dd class="dokid">NL/${target}</dd><dd class="title">Prøvelov for ikraftsetting</dd></dl></header><main class="documentBody">${section(
+          '1',
+          note(
+            `Endret ved lov ${actLink('lov/2010-01-01-1', '1 jan 2010 nr. 1')}, ${actLink('forskrift/2023-06-16-963', '16 juni 2023 nr. 963')}.`,
+          ),
+        )}</main></html>`,
+        { filename, member: 'nl/kind-target.xml', lastModified: build },
+      ),
+    );
+    for (const [refId, title, , hasTarget] of cases) {
+      const body = hasTarget
+        ? `<article class="document-change"><article class="change" data-change-part="${target}/§1"><p>Endring.</p></article></article>`
+        : '<p>I kraft 2024-01-01.</p>';
+      write(
+        generation,
+        parseDocument(
+          `<html lang="nb"><header class="documentHeader"><dl><dd class="refid">${refId}</dd><dd class="dokid">LTI/${refId}</dd><dd class="title">${title}</dd><dd class="dateInForce">2024-01-01</dd><dd class="changesToDocuments"><a href="/${target}">${target}</a></dd></dl></header><main class="documentBody">${body}</main></html>`,
+          { filename, member: `lti/${refId}.xml`, lastModified: build },
+        ),
+      );
+    }
+  });
+
+  const result = await list({ document: target, limit: 100 });
+  const byId = new Map(result.items.map((item) => [item.amendingRefId, item]));
+  for (const [refId, , expectedKind] of cases) {
+    expect(byId.get(refId)?.kind, refId).toBe(expectedKind);
+  }
+  expect(byId.get('lov/2010-01-01-1')?.kind).toBe('amendment');
+  expect(byId.get('lov/2010-01-01-1')?.title).toBeUndefined();
+  expect(PARSER_VERSION).toBe(8);
+  expect(listAmendments.output.shape.items.element.shape.kind.description).toMatch(/commencement/i);
+});
+
+it('narrows changeNotes[].raw to each act clause in norlaw_get_provision while preserving single-act fallback (#34)', async () => {
+  const multi = await runToolContract(getProvision, {
+    document: act,
+    provisions: ['§ 14-9', '§ 14-10'],
+  });
+  expect(multi.isError).not.toBe(true);
+  const [textBlock] = multi.content;
+  if (textBlock?.type !== 'text') throw new Error('Expected JSON text block');
+  expect(JSON.parse(textBlock.text)).toEqual(multi.structuredContent);
+  const parsed = getProvision.output.parse(multi.structuredContent);
+  if (!parsed.found || !parsed.provisions) throw new Error('Expected found document');
+  const [s149, s1410] = parsed.provisions;
+  if (s149?.outcome !== 'found' || s1410?.outcome !== 'found' || !s149.part || !s1410.part)
+    throw new Error('Expected found provisions');
+
+  expect(s149.part.changeNotes).toHaveLength(3);
+  const parentNote = s149.part.changeNotes.find((n) => n.amendingRefId === parent);
+  const modifierNote = s149.part.changeNotes.find((n) => n.amendingRefId === modifier);
+  const nextNote = s149.part.changeNotes.find((n) => n.amendingRefId === next);
+  expect(parentNote?.raw).toContain('18 mars 2022 nr. 10');
+  expect(parentNote?.raw).toContain('17 juni 2022 nr. 42');
+  expect(parentNote?.raw).not.toContain('17 mars 2023 nr. 3');
+  expect(modifierNote?.modifiesAmendmentRefId).toBe(parent);
+  expect(modifierNote?.raw).toBe(parentNote?.raw);
+  expect(nextNote?.raw).toBe(
+    '[17 mars 2023 nr. 3](<https://lovdata.no/lov/2023-03-17-3>) (i kraft 1 jan 2024).',
+  );
+  expect(new Set(s149.part.changeNotes.map((n) => n.raw)).size).toBe(2);
+  expect(s149.part.markdown).toContain('18 mars 2022 nr. 10');
+  expect(s149.part.markdown).toContain('17 mars 2023 nr. 3');
+
+  expect(s1410.part.changeNotes).toHaveLength(1);
+  expect(s1410.part.changeNotes[0]?.raw).toBe(
+    '[17 juni 2022 nr. 42](<https://lovdata.no/lov/2022-06-17-42>) (i kraft straks).',
+  );
 });

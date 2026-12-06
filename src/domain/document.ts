@@ -4,7 +4,7 @@
  */
 
 /** Bump when a parser change invalidates persisted body paths or derivations. */
-export const PARSER_VERSION = 7;
+export const PARSER_VERSION = 8;
 
 export const documentBases = ['NL', 'SF', 'DEL', 'INS', 'STV', 'LTI', 'LTII'] as const;
 export type DocumentBase = (typeof documentBases)[number];

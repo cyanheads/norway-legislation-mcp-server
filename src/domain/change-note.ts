@@ -7,13 +7,17 @@ import { parseCommencement } from './commencement.js';
 import type { AmendmentEvidence } from './document.js';
 import { type Element, excluded, linkOf, type Node } from './source-html.js';
 
-const amendmentModifierCue = /\bendring\s+endret\s+ved\s*(?:lov|forskrift)?\s*$/iu;
-const modifierCue = /\bsom\s+endr(?:et|a)\s+ved\s*(?:lov|forskrift|res\.)?\s*$/iu;
-const supportCue = /\b(?:iflg\.|ifølge|jf\.)\s*(?:res\.\s*)?$/iu;
+const amendmentModifierCue =
+  /\bendring\s+endr(?:et|a)\s+(?:ved|med)(?:\s+(?:lov|forskrift))?\s*$/iu;
+const modifierCue = /\bsom\s+endr(?:et|a)\s+(?:ved|med)(?:\s+(?:lov|forskrift|res\.))?\s*$/iu;
+const supportCue = /\b(?:iflg\.|ifølge|jf\.)(?:\s+res\.)?\s*$/iu;
+const referenceCue =
+  /\b(?:se|sjå)(?:\s+(?:(?:endrings)?(?:lov(?:en|a)?s?|forskrift(?:en|a)?s?)|denne))?\s*$/iu;
+const commencementCue = /\bi\s+kraft\b|\bikr\./iu;
 const introduction =
-  /(?:^|[.;\n])\s*((?:endr(?:et|a)|tilføyd|tilføya|opphevet|oppheva)\s+ved\s*(?:lov(?:er)?|forskrift(?:er)?)?\s*)$/iu;
+  /^\s*((?:(?:overskrift(?:en|a)?|kapit(?:te)?l(?:et)?|avsnitt(?:et)?)\s+)?(?:(?:vert|blir)\s+)?(?:endr(?:et|a|es|ast)|tilføy(?:d|a|et|es|ast)|føy(?:d|t|es|ast)\s+til|opphev(?:et|a|es|ast))\s+(?:ved|med)(?:\s+(?:lov(?:er|ar)?|forskrift(?:er|ar)?))?\s*)$/iu;
 const effectPattern =
-  /(?:\bi\s+kraft\s+|\bikr\.\s*)([^);\n]+?)(?=\s+(?:iflg\.|ifølge|jf\.|endring\s+endret\s+ved)|[,);\n]|$)/iu;
+  /(?:\bi\s+kraft\s+|\bikr\.\s*)([^);\n]+?)(?=\s+(?:iflg\.|ifølge|jf\.|endring\s+endr(?:et|a)\s+(?:ved|med))|[,);\n]|$)/iu;
 
 function linkedText(node: Element, documentUrl: string) {
   let text = '';
@@ -84,7 +88,14 @@ export function changeNote(
   const { affectedRefId, sourcePath, section, raw } = source;
   const clauses: { act: Link; start: number; modifiers: Link[]; after: number }[] = [];
   let supporting = false;
+  let scan = 0;
+  let parenDepth = 0;
   for (const [index, entry] of links.entries()) {
+    for (; scan < entry.start; scan += 1) {
+      const ch = text[scan];
+      if (ch === '(') parenDepth += 1;
+      else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    }
     if (entry.refId === affectedRefId) continue;
     const before = text.slice(links[index - 1]?.end ?? 0, entry.start);
     const enclosing = clauses.at(-1);
@@ -100,10 +111,24 @@ export function changeNote(
       }
       continue;
     }
-    /** Commencement instruments cited in an explanation do not amend the provision. */
-    supporting = /(?:\bi\s+kraft\b|\bikr\.)[^)\n]*$/iu.test(before) || supportCue.test(before);
+    const tail = before.slice(Math.max(before.lastIndexOf(')'), before.lastIndexOf('\n')) + 1);
+    /** Commencement instruments and parenthetical cross-references do not amend the provision. */
+    supporting =
+      commencementCue.test(tail) ||
+      supportCue.test(before) ||
+      Boolean(
+        enclosing &&
+          parenDepth > 0 &&
+          (entry.refId === enclosing.act.refId || referenceCue.test(before)),
+      );
     if (supporting) continue;
-    const lead = introduction.exec(before)?.[1];
+    const sep = Math.max(
+      before.lastIndexOf('.'),
+      before.lastIndexOf(','),
+      before.lastIndexOf(';'),
+      before.lastIndexOf('\n'),
+    );
+    const lead = introduction.exec(before.slice(sep + 1))?.[1];
     clauses.push({
       act: entry,
       start: clauses.length ? entry.start - (lead?.length ?? 0) : 0,
@@ -115,7 +140,8 @@ export function changeNote(
     const end = clauses[index + 1]?.start ?? text.length;
     let noteClause: string | undefined;
     if (clauses.length > 1) {
-      const clauseEnd = start + text.slice(start, end).replace(/[,;\s]+$/u, '').length;
+      let clauseEnd = end;
+      while (clauseEnd > start && /[,;\s]/u.test(text[clauseEnd - 1] ?? '')) clauseEnd -= 1;
       noteClause = source.render(clip(node, start, clauseEnd));
     }
     const citedEnd = modifiers.at(-1)?.end ?? act.end;
