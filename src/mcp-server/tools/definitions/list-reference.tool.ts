@@ -38,8 +38,16 @@ const examples: Record<
     ['lov/1814-05-17', 'An unnumbered Act can be cited by its date.'],
     ['§ 12 a', 'Section with a letter suffix.'],
     ['§ 2-1 annet ledd bokstav b', 'Paragraph and list item within a section.'],
+    [
+      '§ 15-7 annet ledd første punktum',
+      'Sentence subdivision (setning, punktum, or ordinal/numeric pkt.); returns the enclosing part unless explicitly marked in source.',
+    ],
     ['§ 4-2 nr. 3', 'A numbered provision.'],
-    ['kapittel III', 'Chapter in Arabic or Roman numerals.'],
+    [
+      'lov/2005-06-17-62/§14-1b/ledd/2',
+      'Host-less Lovdata path with slash-delimited subdivisions (/ledd/N, /bokstav/X, /nr/N, /nummer/N, /setning/N), dokument/…, or eli/….',
+    ],
+    ['kapittel III', 'Chapter in Arabic, alphanumeric (kapittel 2A), or Roman numerals.'],
     ['del II', 'Part of a document.'],
     ['vedlegg 1', 'Appendix.'],
     [

@@ -111,3 +111,24 @@ export function deriveStatus(
   if (commenced) return pending ? 'partly_pending' : 'in_force';
   return pending ? 'not_in_force' : 'unknown';
 }
+
+const refIdDatePattern =
+  /^(lov|forskrift)\/(\d{4})-(\d{2})-(\d{2})(?:-(\d+))?(?:-[\p{L}][\p{L}\d-]*)?$/iu;
+
+/** Points callers to Norsk Lovtidend commencement announcements when the King or a ministry sets the date. */
+export function commencementResolutionNotice(
+  refId: string,
+  commencement: Pick<Commencement, 'flags'>,
+): string | undefined {
+  if (
+    !commencement.flags.includes('king_decides') &&
+    !commencement.flags.includes('ministry_decides')
+  ) {
+    return undefined;
+  }
+  const [, kind, year, monthIndex, day, number] = refIdDatePattern.exec(refId) ?? [];
+  const month = monthIndex ? months[Number(monthIndex) - 1] : undefined;
+  if (!kind || !year || !month || !day) return undefined;
+  const query = `ikraft* ${kind.toLowerCase()} ${Number(day)}. ${month} ${year}${number ? ` nr. ${number}` : ''}`;
+  return `Commencement is set by separate resolution. Call norlaw_search_documents with edition "promulgated" and query "${query}" to find the commencement announcement.`;
+}

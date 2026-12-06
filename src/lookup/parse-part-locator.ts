@@ -8,18 +8,34 @@ const ordinal = new Map([
   ['fyrste', 1],
   ['annet', 2],
   ['andre', 2],
+  ['anna', 2],
   ['tredje', 3],
   ['fjerde', 4],
   ['femte', 5],
   ['sjette', 6],
   ['sjuende', 7],
   ['syvende', 7],
+  ['sjuande', 7],
   ['åttende', 8],
+  ['åttande', 8],
   ['niende', 9],
+  ['niande', 9],
   ['tiende', 10],
+  ['tiande', 10],
 ]);
 
-const groupPattern = /^(kapittel|kap\.?|del|vedlegg)\s*([ivxlcdm]+|\d+)(?=$|[\s,;/:.])/i;
+const stepKinds = new Map<string, 'ledd' | 'nr' | 'setning'>([
+  ['ledd', 'ledd'],
+  ['nr', 'nr'],
+  ['nummer', 'nr'],
+  ['setning', 'setning'],
+  ['punktum', 'setning'],
+  ['pkt', 'setning'],
+  ['pkt.', 'setning'],
+]);
+
+const groupPattern =
+  /^(kapittel|kap\.?|del|vedlegg)\s*([ivxlcdm]+|\d+(?:\s*[a-zæøå])?)(?=$|[\s,;/:.])/iu;
 /** Prefix of a source-authored article address, optionally within a numbered protocol. */
 export const incorporatedArticleAddress = /[\p{L}\p{N}]+\/(?:p\d+\/)?a\d+/iu;
 const markedIncorporatedArticle = new RegExp(
@@ -27,7 +43,7 @@ const markedIncorporatedArticle = new RegExp(
   'iu',
 );
 const labelPattern =
-  /^(?:(?:§\s*)\d+(?:\s*[-–]\s*\d+)*(?:\s*[a-zæøå](?![\p{L}\p{N}]))?|(?:[\p{L}\p{N}]+\/(?:p\d+\/)?)?(?:artikkel\s*|art\.\s*|a)\d+(?:[a-z](?![\p{L}\p{N}]))?|(?:§)?\d+(?:[-–]\d+)*(?:[a-zæøå](?![\p{L}\p{N}]))?)(?=$|[\s_])/iu;
+  /^(?:§\s*\d+(?:\s*[a-zæøå](?![\p{L}\p{N}]))?(?:\s*[-–]\s*\d+(?:\s*[a-zæøå](?![\p{L}\p{N}]))?)*|(?:[\p{L}\p{N}]+\/(?:p\d+\/)?)?(?:artikkel\s*|art\.\s*|a)\d+(?:[a-z](?![\p{L}\p{N}]))?|§?\d+[a-zæøå]?(?:[-–]\d+[a-zæøå]?)*)(?=$|[\s_/])/iu;
 
 /** Convert an exact section, chapter, article, or source-anchor spelling to a locator. */
 export function parsePartLocator(source: string): PartLocator | undefined {
@@ -60,13 +76,29 @@ export function parsePartLocator(source: string): PartLocator | undefined {
       rest = rest.slice(printed[0].length).trim();
       continue;
     }
+    const slash = /^\/(?:(bokstav)\/([a-zæøå])|(ledd|setning|nr|nummer)\/(\d+))(?=$|[\s_/])/iu.exec(
+      rest,
+    );
+    if (slash) {
+      if (slash[1] && slash[2]) {
+        tail.push({ kind: 'bokstav', value: slash[2].toLowerCase() });
+      } else {
+        const value = Number(slash[4]);
+        const stepKind = slash[3] ? stepKinds.get(slash[3].toLowerCase()) : undefined;
+        if (!stepKind || !Number.isSafeInteger(value) || value < 1) return undefined;
+        tail.push({ kind: stepKind, value });
+      }
+      rest = rest.slice(slash[0].length).trim();
+      continue;
+    }
     const step =
-      /^(nr\.?\s*(\d+)|bokstav\s+([a-zæøå])|([\p{L}]+|\d+\.?)\s+(ledd|setning)|_(l|n|b|s)(\d+|[a-zæøå]))(?=$|[\s_])/iu.exec(
+      /^(nr\.?\s*(\d+)|bokstav\s+([a-zæøå])|([\p{L}]+|\d+\.?)\s+(ledd|setning|punktum|pkt\.?)|_(l|n|b|s)(\d+|[a-zæøå]))(?=$|[\s_/])/iu.exec(
         rest,
       );
     if (!step) return undefined;
     const [, , number, letter, count, kind, shortKind, shortValue] = step;
-    if (letter || shortKind === 'b') {
+    const short = shortKind?.toLowerCase();
+    if (letter || short === 'b') {
       const value = (letter ?? shortValue)?.toLowerCase();
       if (!value || !/^[a-zæøå]$/.test(value)) return undefined;
       tail.push({ kind: 'bokstav', value });
@@ -75,9 +107,14 @@ export function parsePartLocator(source: string): PartLocator | undefined {
         ? (ordinal.get(count.toLowerCase()) ?? Number.parseInt(count, 10))
         : Number(number ?? shortValue);
       if (!Number.isSafeInteger(value) || value < 1) return undefined;
-      const stepKind =
-        kind?.toLowerCase() ?? (shortKind === 'l' ? 'ledd' : shortKind === 's' ? 'setning' : 'nr');
-      if (stepKind !== 'ledd' && stepKind !== 'nr' && stepKind !== 'setning') return undefined;
+      const stepKind = kind
+        ? stepKinds.get(kind.toLowerCase())
+        : short === 'l'
+          ? 'ledd'
+          : short === 's'
+            ? 'setning'
+            : 'nr';
+      if (!stepKind) return undefined;
       tail.push({ kind: stepKind, value });
     }
     rest = rest.slice(step[0].length).trim();

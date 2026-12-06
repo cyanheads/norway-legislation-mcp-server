@@ -9,7 +9,9 @@ export function parseSectionFilter(value: string): string[] {
   if (
     locator?.tail?.length ||
     locator?.chapterPath?.length ||
-    /[\s/](?:ledd|bokstav|setning|nr\.?|nummer)[\s/]+[^\s/]/iu.test(value)
+    /[\s/](?:ledd|bokstav|setning|nr\.?|nummer)[\s/]+[^\s/]|[\s/](?:punktum|pkt\.?)(?=$|[\s/])/iu.test(
+      value,
+    )
   ) {
     throw validationError('The section filter accepts one whole section or authored part label.', {
       reason: 'invalid_section_filter',

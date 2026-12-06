@@ -39,6 +39,18 @@ beforeAll(async () => {
   </article>
   <article class="legalArticle" data-name="§ 3"><h2>§ 3</h2>
     <div class="legalP">Ordinary paragraph with a nested list.<ol><li data-name="2">Nested numbered item.</li></ol></div>
+  </article>
+  <article class="legalArticle" data-name="§ 4" id="paragraf-4"><h2>§ 4</h2>
+    <p class="legalP" id="p4-l1">Første ledd. Andre setning.</p>
+    <p class="legalP" id="p4-l2">Andre ledd. Første punktum.</p>
+    <p class="legalP" id="p4-l3">Tredje ledd.</p>
+    <p class="legalP" id="p4-l4">Fjerde ledd.</p>
+    <p class="legalP" id="p4-l5">Femte ledd.</p>
+    <p class="legalP" id="p4-l6">Sjette ledd.</p>
+    <p class="legalP" id="p4-l7">Sjuande ledd.</p>
+    <p class="legalP" id="p4-l8">Åttande ledd.</p>
+    <p class="legalP" id="p4-l9">Niande ledd.</p>
+    <p class="legalP" id="p4-l10">Tiande ledd.</p>
   </article></section></main></body></html>`;
   documentWriter(db)(
     family.active_generation,
@@ -142,4 +154,175 @@ it('resolves the document when a citation part cannot be parsed', async () => {
   );
   expect(part).toMatchObject({ found: true, partReason: 'unparsed', document: { refId } });
   expect(part).not.toHaveProperty('provisions');
+});
+
+it('parses slash-delimited Lovdata subdivisions and punktum/pkt. sentences', async () => {
+  const hostless = await runToolContract(lookupCitation, {
+    citations: [
+      `${refId}/§4/ledd/2`,
+      `https://lovdata.no/${refId}/§4/ledd/2`,
+      `${refId}/§1/nr/2/bokstav/b`,
+      `${refId}/§1/nummer/4`,
+      `${refId}/§4/ledd/1/setning/1`,
+      `https://lovdata.no/${refId}/§4/ledd/1/setning/1`,
+      `${refId} § 4 annet ledd første punktum`,
+      `${refId} § 4 annet ledd 1. punktum`,
+      `${refId} § 4 annet ledd 1 punktum`,
+      `${refId} § 4 annet ledd 1. pkt.`,
+      `${refId} § 4 annet ledd 1. pkt`,
+      `${refId} § 4 første punktum`,
+      `${refId} § 4 fyrste punktum`,
+      `${refId} § 4 anna ledd første pkt.`,
+      `${refId} § 4 sjuande ledd`,
+      `${refId} § 4 åttande ledd`,
+      `${refId} § 4 niande ledd`,
+      `${refId} § 4 tiande ledd`,
+      `${refId} § 4 pkt. 2`,
+    ],
+  });
+  expect(payload(hostless)).toMatchObject({
+    results: [
+      {
+        outcome: 'found',
+        availability: 'found',
+        provision: { label: '§4', tail: [{ kind: 'ledd', value: 2 }] },
+        provisionCitation: { elementId: 'p4-l2' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        provision: { label: '§4', tail: [{ kind: 'ledd', value: 2 }] },
+        provisionCitation: { elementId: 'p4-l2' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        provision: {
+          label: '§1',
+          tail: [
+            { kind: 'nr', value: 2 },
+            { kind: 'bokstav', value: 'b' },
+          ],
+        },
+        provisionCitation: { elementId: 'letter-b' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        provision: { label: '§1', tail: [{ kind: 'nr', value: 4 }] },
+      },
+      {
+        outcome: 'found',
+        availability: 'not_found',
+        provision: {
+          label: '§4',
+          tail: [
+            { kind: 'ledd', value: 1 },
+            { kind: 'setning', value: 1 },
+          ],
+        },
+        partCandidates: [{ elementId: 'p4-l1' }],
+      },
+      {
+        outcome: 'found',
+        availability: 'not_found',
+        provision: {
+          label: '§4',
+          tail: [
+            { kind: 'ledd', value: 1 },
+            { kind: 'setning', value: 1 },
+          ],
+        },
+        partCandidates: [{ elementId: 'p4-l1' }],
+      },
+      ...Array(5).fill({
+        outcome: 'found',
+        availability: 'not_found',
+        provision: {
+          label: '§4',
+          tail: [
+            { kind: 'ledd', value: 2 },
+            { kind: 'setning', value: 1 },
+          ],
+        },
+        partCandidates: [{ elementId: 'p4-l2' }],
+      }),
+      {
+        outcome: 'found',
+        availability: 'not_found',
+        provision: { label: '§4', tail: [{ kind: 'setning', value: 1 }] },
+        partCandidates: [{ elementId: 'paragraf-4' }],
+      },
+      {
+        outcome: 'found',
+        availability: 'not_found',
+        provision: { label: '§4', tail: [{ kind: 'setning', value: 1 }] },
+        partCandidates: [{ elementId: 'paragraf-4' }],
+      },
+      {
+        outcome: 'found',
+        availability: 'not_found',
+        provision: {
+          label: '§4',
+          tail: [
+            { kind: 'ledd', value: 2 },
+            { kind: 'setning', value: 1 },
+          ],
+        },
+        partCandidates: [{ elementId: 'p4-l2' }],
+      },
+      { outcome: 'found', availability: 'found', provisionCitation: { elementId: 'p4-l7' } },
+      { outcome: 'found', availability: 'found', provisionCitation: { elementId: 'p4-l8' } },
+      { outcome: 'found', availability: 'found', provisionCitation: { elementId: 'p4-l9' } },
+      { outcome: 'found', availability: 'found', provisionCitation: { elementId: 'p4-l10' } },
+      { outcome: 'found', availability: 'unparsed', document: { refId } },
+    ],
+  });
+
+  const prov = payload(
+    await runToolContract(getProvision, {
+      document: refId,
+      provisions: [
+        '§ 4 annet ledd første punktum',
+        '§ 4 annet ledd 1. pkt.',
+        '§ 1 nr. 2 bokstav b første punktum',
+        '§ 4/ledd/2',
+        '§ 4/ledd/1/setning/1',
+      ],
+    }),
+  );
+  expect(prov).toMatchObject({
+    provisions: [
+      { outcome: 'unverified_address', candidates: [{ elementId: 'p4-l2' }] },
+      { outcome: 'unverified_address', candidates: [{ elementId: 'p4-l2' }] },
+      { outcome: 'unverified_address', candidates: [{ elementId: 'letter-b' }] },
+      { outcome: 'found', part: { elementId: 'p4-l2' } },
+      { outcome: 'unverified_address', candidates: [{ elementId: 'p4-l1' }] },
+    ],
+  });
+
+  const docView = payload(
+    await runToolContract(getDocument, {
+      document: `${refId} § 4 annet ledd 1. punktum`,
+    }),
+  );
+  expect(docView).toMatchObject({
+    found: true,
+    partReason: 'unverified_address',
+    partCandidates: [{ elementId: 'p4-l2' }],
+  });
+
+  const uppercaseShort = payload(
+    await runToolContract(getProvision, {
+      document: refId,
+      provisions: ['§ 4_L2', '§ 4_S1', '§ 1_N2_Bb'],
+    }),
+  );
+  expect(uppercaseShort).toMatchObject({
+    provisions: [
+      { outcome: 'found', part: { elementId: 'p4-l2' } },
+      { outcome: 'unverified_address', candidates: [{ elementId: 'paragraf-4' }] },
+      { outcome: 'found', part: { elementId: 'letter-b' } },
+    ],
+  });
 });

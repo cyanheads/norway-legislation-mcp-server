@@ -16,6 +16,7 @@ const [
   { searchText },
   { findRegulations },
   { getDocument },
+  { lookupCitation },
   { listReference },
   { listAmendments },
 ] = await Promise.all([
@@ -25,6 +26,7 @@ const [
   import('@/mcp-server/tools/definitions/search-text.tool.js'),
   import('@/mcp-server/tools/definitions/find-regulations.tool.js'),
   import('@/mcp-server/tools/definitions/get-document.tool.js'),
+  import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
   import('@/mcp-server/tools/definitions/list-reference.tool.js'),
   import('@/mcp-server/tools/definitions/list-amendments.tool.js'),
 ]);
@@ -152,6 +154,66 @@ beforeAll(async () => {
         'Prøvevikforskriften',
         `${authority}${dated}`,
         provision,
+      ),
+    ],
+    [
+      gazette,
+      'lti/2023/nl-20230317-003.xml',
+      source(
+        'LTI/lov/2023-03-17-3',
+        'Lov om endringer i arbeidsmiljøloven mv.',
+        '<dd class="titleShort">Kongelig prøvelov</dd><dd class="dateInForce">Kongen bestemmer</dd><dd class="journalNumber">2023-0240</dd>',
+        '<article class="legalArticle" data-name="§1"><h2>§ 1</h2><p class="legalP">Tekst uten nøkkelord.</p></article>',
+      ),
+    ],
+    [
+      gazette,
+      'lti/2023/sf-20230317-341.xml',
+      source(
+        'LTI/forskrift/2023-03-17-341',
+        'Ikraftsetting av lov 17. mars 2023 nr. 3 om endringer i arbeidsmiljøloven mv.',
+        '<dd class="dateInForce">2024-01-01</dd>',
+        '<article class="legalArticle" data-name="§1"><h2>§ 1</h2><p>Loven trer i kraft 1. januar 2024.</p></article>',
+      ),
+    ],
+    [
+      laws,
+      'nl/nl-20230609-025.xml',
+      `<html lang="nn"><body>${source(
+        'NL/lov/2023-06-09-25',
+        'Nynorsk prøvelov',
+        '<dd class="dateInForce">2024-01-01, Kongen fastset</dd>',
+        '<article class="legalArticle" data-name="§1"><h2>§ 1</h2><p class="legalP">Nynorsk tekst.</p></article>',
+      )}</body></html>`,
+    ],
+    [
+      gazette,
+      'lti/2024/sf-20240501-012.xml',
+      source(
+        'LTI/forskrift/2024-05-01-12',
+        'Departementsforskrift om prøve',
+        '<dd class="dateInForce">Departementet bestemmer</dd>',
+        '<p>Kunngjort forskriftstekst.</p>',
+      ),
+    ],
+    [
+      gazette,
+      'lti/2024/nl-20240502-000.xml',
+      source(
+        'LTI/lov/2024-05-02',
+        'Datoløs prøvelov',
+        '<dd class="dateInForce">Departementet fastset</dd>',
+        '<p>Unummerert kunngjøring.</p>',
+      ),
+    ],
+    [
+      gazette,
+      'lti/2024/nl-20240503-007.xml',
+      source(
+        'LTI/lov/2024-05-03-7',
+        'Passiv prøvelov',
+        '<dd class="dateInForce">Ikke i kraft</dd>',
+        '<p>Venter uten fullmakt.</p>',
       ),
     ],
   ] as const;
@@ -390,4 +452,156 @@ it('emits one status vocabulary across document and regulation tools', async () 
   expect(searchDocuments.output.shape.items.element.shape.statusBasis.options).toEqual(values);
   expect(findRegulations.output.shape.items.element.shape.statusBasis.options).toEqual(values);
   expect(getDocument.output.shape.statusBasis.unwrap().options).toEqual(values);
+});
+
+it('emits commencement-resolution notices for king_decides and ministry_decides without changing status', async () => {
+  const expectedQuery = 'ikraft* lov 17. mars 2023 nr. 3';
+
+  // Lookup across multiple input spellings (long citation, datokode, refId, journal, alias, recordId).
+  const firstLookup = success(
+    await runToolContract(lookupCitation, {
+      citations: [
+        'lov 17. mars 2023 nr. 3',
+        'LOV-2023-03-17-3',
+        'lov/2023-03-17-3',
+        '2023-0240',
+        'Kongelig prøvelov',
+      ],
+      edition: 'promulgated',
+    }),
+  ) as { notice?: string; results: { document?: { recordId: string }; notice?: string }[] };
+  expect(firstLookup.notice).toBeUndefined();
+  expect(firstLookup.results).toHaveLength(5);
+  for (const item of firstLookup.results) {
+    expect(item).toMatchObject({
+      outcome: 'found',
+      document: { refId: 'lov/2023-03-17-3', status: 'not_in_force' },
+      notice: expect.stringContaining(expectedQuery),
+    });
+    expect(item.notice).toContain('norlaw_search_documents');
+    expect(item.notice).toContain('promulgated');
+  }
+  const recordId = firstLookup.results[0]?.document?.recordId;
+  if (!recordId) throw new Error('Expected recordId for lov/2023-03-17-3');
+
+  // By exact recordId, plus Nynorsk consolidated partly_pending, ministry_decides, date-only, and silent controls.
+  const mixed = success(
+    await runToolContract(lookupCitation, {
+      citations: [
+        recordId,
+        'lov/2023-06-09-25',
+        amendment,
+        'forskrift/2024-05-01-12',
+        'lov/2024-05-02',
+        'lov/2023-03-17-3 § 1 uavklart',
+        'forskrift/2023-03-17-341',
+        'forskrift/2020-01-01-2',
+        'lov/2024-05-03-7',
+        act,
+      ],
+    }),
+  ) as { results: { notice?: string }[] };
+  expect(mixed.results[0]).toMatchObject({
+    outcome: 'found',
+    document: { refId: 'lov/2023-03-17-3', status: 'not_in_force' },
+    notice: expect.stringContaining(expectedQuery),
+  });
+  expect(mixed.results[1]).toMatchObject({
+    outcome: 'found',
+    document: { refId: 'lov/2023-06-09-25', status: 'partly_pending', language: 'nn' },
+    notice: expect.stringContaining('ikraft* lov 9. juni 2023 nr. 25'),
+  });
+  expect(mixed.results[2]).toMatchObject({
+    outcome: 'found',
+    document: { refId: amendment, status: 'partly_pending', edition: 'consolidated' },
+    notice: expect.stringContaining('ikraft* forskrift 1. januar 2022 nr. 1'),
+  });
+  expect(mixed.results[3]).toMatchObject({
+    outcome: 'found',
+    document: { refId: 'forskrift/2024-05-01-12', status: 'not_in_force' },
+    notice: expect.stringContaining('ikraft* forskrift 1. mai 2024 nr. 12'),
+  });
+  expect(mixed.results[4]).toMatchObject({
+    outcome: 'found',
+    document: { refId: 'lov/2024-05-02', status: 'not_in_force' },
+    notice: expect.stringContaining('ikraft* lov 2. mai 2024"'),
+  });
+  expect(mixed.results[4]?.notice).not.toContain('nr.');
+  // Composes with unparsedPartNotice without overwriting it.
+  expect(mixed.results[5]).toMatchObject({
+    outcome: 'found',
+    availability: 'unparsed',
+    notice: expect.stringContaining('could not be parsed'),
+  });
+  expect(mixed.results[5]?.notice).toContain(expectedQuery);
+  // Silent control cases: in_force, future-date-only not_in_force, ikke i kraft only, unknown.
+  expect(mixed.results[6]?.notice).toBeUndefined();
+  expect(mixed.results[7]?.notice).toBeUndefined();
+  expect(mixed.results[8]?.notice).toBeUndefined();
+  expect(mixed.results[9]?.notice).toBeUndefined();
+
+  // Verify the printed query actually finds the commencement resolution in searchDocuments.
+  expect(
+    success(
+      await runToolContract(searchDocuments, {
+        edition: 'promulgated',
+        query: expectedQuery,
+      }),
+    ),
+  ).toMatchObject({
+    total: 1,
+    items: [{ refId: 'forskrift/2023-03-17-341' }],
+  });
+
+  // getDocument enrichment.notice on promulgated, consolidated partly_pending, composition with view/unparsed notices, and silent controls.
+  const docResult = await runToolContract(getDocument, {
+    document: 'lov 17. mars 2023 nr. 3',
+    edition: 'promulgated',
+  });
+  const docData = success(docResult) as { notice?: string };
+  expect(docData).toMatchObject({
+    found: true,
+    document: { refId: 'lov/2023-03-17-3', status: 'not_in_force' },
+    notice: expect.stringContaining(expectedQuery),
+  });
+  expect(docResult.content).toContainEqual({
+    type: 'text',
+    text: expect.stringContaining(expectedQuery),
+  });
+
+  // Composes with documentView() notice (no groups in outline: "groups").
+  const docGroups = success(
+    await runToolContract(getDocument, {
+      document: 'lov/2023-03-17-3',
+      edition: 'promulgated',
+      outline: 'groups',
+    }),
+  ) as { notice?: string };
+  expect(docGroups.notice).toContain('No groups in this outline');
+  expect(docGroups.notice).toContain(expectedQuery);
+
+  // Composes with unparsedPartNotice.
+  const docUnparsed = success(
+    await runToolContract(getDocument, {
+      document: 'lov/2023-03-17-3 § 1 uavklart',
+      edition: 'promulgated',
+    }),
+  ) as { notice?: string };
+  expect(docUnparsed.notice).toContain('could not be parsed');
+  expect(docUnparsed.notice).toContain(expectedQuery);
+
+  // Silent control on getDocument when flags absent.
+  const silentDoc = success(
+    await runToolContract(getDocument, {
+      document: 'forskrift/2023-03-17-341',
+      edition: 'promulgated',
+    }),
+  ) as { notice?: string };
+  expect(silentDoc.notice).toBeUndefined();
+
+  // Schema descriptions advertise commencement-resolution guidance in tools/list.
+  expect(lookupCitation.output.shape.results.element.shape.notice.description).toMatch(
+    /commencement/i,
+  );
+  expect(getDocument.enrichment?.notice?.description).toMatch(/commencement/i);
 });

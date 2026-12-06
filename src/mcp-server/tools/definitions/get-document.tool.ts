@@ -1,6 +1,7 @@
 /** @fileoverview Retrieve Norwegian legislation metadata, outline or selected text. @module mcp-server/tools/definitions/get-document.tool */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { commencementResolutionNotice } from '../../../domain/commencement.js';
 import {
   documentMetadata,
   documentSummary,
@@ -104,7 +105,12 @@ export const getDocument = tool('norlaw_get_document', {
     ...missFields,
   }),
   enrichment: {
-    notice: z.string().optional().describe('Guidance for unresolved or oversized selections.'),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'Guidance for unresolved or oversized selections, or how to find a separate commencement resolution.',
+      ),
   },
   errors: [
     {
@@ -169,7 +175,7 @@ export const getDocument = tool('norlaw_get_document', {
       }
       const row = resolution.document;
       const doc = documentMetadata(row);
-      const { notice, ...view } = resolution.unparsedPart
+      const { notice: viewNotice, ...view } = resolution.unparsedPart
         ? {
             part: resolution.unparsedPart,
             partReason: 'unparsed' as const,
@@ -184,6 +190,9 @@ export const getDocument = tool('norlaw_get_document', {
             resolution.provision,
             input.outline,
           );
+      const notice = [viewNotice, commencementResolutionNotice(doc.refId, doc.commencement)]
+        .filter(Boolean)
+        .join(' ');
       if (notice) ctx.enrich({ notice });
       return {
         ...context,

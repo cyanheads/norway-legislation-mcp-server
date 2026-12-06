@@ -11,7 +11,10 @@ import { normalizeAlias, normalizeRefId } from '../domain/identity.js';
 import { incorporatedArticleAddress, parsePartLocator } from './parse-part-locator.js';
 
 const bases = /^(NL|SF|DEL|INS|STV|LTII|LTI)\/(?:lov|forskrift)\/.+$/i;
-const dateCodePattern = /^(LOV|FOR)-(\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?)$/iu;
+const dateCodePattern =
+  /^(lov|forskrift|for)(?:-|\s+)(\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?)$/iu;
+const lovdataPath =
+  /^\/?(?:dokument|eli)\/|^\/(?:lov|forskrift)\/|^\/?(?:(?:NL|SF|DEL|INS|STV|LTII|LTI)\/)?(?:lov|forskrift)\/[^\s/#]+[/#]/i;
 
 export type Citation = (
   | { type: 'record'; key: string }
@@ -55,7 +58,7 @@ function provisionStart(value: string): number | undefined {
 }
 
 const markers =
-  /§|kap(?:ittel|\.)?\s|art(?:ikkel|\.)\s|(?:del|vedlegg)\s*(?:[ivxlcdm]+|\d+)(?=$|[\s,;/:.])/iuy;
+  /§|kap(?:ittel|\.)?\s|kap\d+[a-zæøå]?(?=$|[\s,;/:.])|art(?:ikkel|\.)\s|(?:del|vedlegg)\s*(?:[ivxlcdm]+|\d+(?:\s*[a-zæøå])?)(?=$|[\s,;/:.])/iuy;
 const markersWithArticle = new RegExp(
   `${markers.source}|${incorporatedArticleAddress.source}(?:[a-z](?![\\p{L}\\p{N}]))?(?=$|[\\s_])`,
   'iuy',
@@ -70,23 +73,31 @@ export function parseDocumentCitation(source: string): Citation {
     : textInput;
   if (value.startsWith('norlaw:')) return { type: 'record', key: value };
 
-  const rooted = /^\/(?:dokument|eli|lov|forskrift)\//i.test(value);
-  if (rooted || /^https?:|^\/\/|^(?:[\w-]+\.)+[\w-]+\//i.test(value)) {
-    if (!rooted && !/^https:\/\/(?:www\.)?lovdata\.no(?:\/|#|$)/i.test(value)) {
+  const pathLike = lovdataPath.test(value);
+  if (pathLike || /^https?:|^\/\/|^(?:[\w-]+\.)+[\w-]+\//i.test(value)) {
+    if (!pathLike && !/^https:\/\/(?:www\.)?lovdata\.no(?:\/|#|$)/i.test(value)) {
       return { type: 'invalid' };
     }
     try {
-      const url = new URL(value, 'https://lovdata.no');
+      const url = new URL(
+        pathLike && !value.startsWith('/') ? `/${value}` : value,
+        'https://lovdata.no',
+      );
       const path = decodeURIComponent(url.pathname).replace(/^\/(?:dokument\/)?|\/$/gi, '');
-      const eli = /^eli\/(lov|forskrift)\/(\d{4})\/(\d{2})\/(\d{2})(?:\/(\d+))?$/i.exec(path);
+      const eli = /^eli\/(lov|forskrift)\/(\d{4})\/(\d{2})\/(\d{2})(?:\/(\d+))?(?:\/(.+))?$/i.exec(
+        path,
+      );
       const short = /^((?:(?:NL|SF|DEL|INS|STV|LTII|LTI)\/)?(?:lov|forskrift)\/[^/]+)\/(.+)$/i.exec(
         path,
       );
       const citation = identity(
-        eli ? `${eli[1]}/${eli.slice(2, eli[5] ? 6 : 5).join('-')}` : (short?.[1] ?? path),
+        eli
+          ? `${eli[1]}/${eli[2]}-${eli[3]}-${eli[4]}${eli[5] && !/^0+$/.test(eli[5]) ? `-${eli[5]}` : ''}`
+          : (short?.[1] ?? path),
       );
-      if (!citation) return { type: 'invalid' };
-      const anchor = url.hash.length > 1 ? decodeURIComponent(url.hash.slice(1)) : short?.[2];
+      if (!citation || citation.type === 'invalid') return { type: 'invalid' };
+      const anchor =
+        url.hash.length > 1 ? decodeURIComponent(url.hash.slice(1)) : (eli?.[6] ?? short?.[2]);
       if (anchor) {
         citation.provision = parsePartLocator(anchor) ?? { label: anchor, elementId: anchor };
       }
@@ -97,7 +108,7 @@ export function parseDocumentCitation(source: string): Citation {
   }
 
   let separator = value.indexOf('-§');
-  if (separator < 0 && /^(?:LOV|FOR)-/i.test(value)) {
+  if (separator < 0 && /^(?:lov|forskrift|for)(?:-|\s+)/i.test(value)) {
     // Before the first slash, the final dash is the only possible inline article boundary.
     const slash = value.indexOf('/');
     if (slash >= 0) {

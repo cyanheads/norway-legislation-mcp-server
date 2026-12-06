@@ -15,9 +15,11 @@ const [
   { store },
   { act, amendment, regulation, seedMirror },
   { getDocument },
+  { getProvision },
   { lookupCitation },
   { findRegulations },
   { listAmendments },
+  { listReference },
   { searchText },
   { documentWriter },
   { parseDocument },
@@ -25,9 +27,11 @@ const [
   import('@/mirror/store.js'),
   import('./mirror-fixture.js'),
   import('@/mcp-server/tools/definitions/get-document.tool.js'),
+  import('@/mcp-server/tools/definitions/get-provision.tool.js'),
   import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
   import('@/mcp-server/tools/definitions/find-regulations.tool.js'),
   import('@/mcp-server/tools/definitions/list-amendments.tool.js'),
+  import('@/mcp-server/tools/definitions/list-reference.tool.js'),
   import('@/mcp-server/tools/definitions/search-text.tool.js'),
   import('@/mirror/write-document.js'),
   import('@/domain/parse-document.js'),
@@ -58,16 +62,52 @@ beforeAll(async () => {
       <section data-name="Kapittel 9"><section data-name="Kapittel VIII">
         <p>En annen romersk underdel.</p>
       </section></section>
+      <section data-name="kap2A"><h1>Kapittel 2 A. Varsling</h1>
+        <article class="legalArticle" data-name="§2A-6" id="p-2a-6"><h2>§ 2 A-6.</h2>
+          <p class="legalP" id="p-2a-6-l1">Første ledd i kapittel 2 A.</p>
+          <p class="legalP" id="p-2a-6-l2">Andre ledd i kapittel 2 A.</p>
+        </article>
+      </section>
+      <section data-name="kap14A"><h1>Kapittel 14 A. Konkurranse</h1>
+        <article class="legalArticle" data-name="§14A-1" id="p-14a-1"><h2>§ 14 A-1.</h2>
+          <p class="legalP">Konkurranseklausul.</p>
+        </article>
+      </section>
+    </main></body></html>`;
+  const gdprHtml = `<html lang="nb"><body><header class="documentHeader"><dl>
+    <dd class="refid">lov/2018-06-15-38</dd><dd class="dokid">NL/lov/2018-06-15-38</dd>
+    <dd class="title">Lov om behandling av personopplysninger</dd>
+    <dd class="titleShort">Personopplysningsloven</dd><dd class="dateInForce">2018-07-20</dd>
+    </dl></header><main class="documentBody">
+      <article class="legalArticle" data-name="gdpr/a6" id="gdpr-a6"><h2>Artikkel 6</h2>
+        <p class="legalP" id="gdpr-a6-l1">Behandling er bare lovlig dersom ett vilkår er oppfylt.</p>
+      </article>
+    </main></body></html>`;
+  const grunnlovNb = `<html lang="nb"><body><header class="documentHeader"><dl>
+    <dd class="refid">lov/1814-05-17</dd><dd class="dokid">NL/lov/1814-05-17</dd>
+    <dd class="title">Kongeriket Norges Grunnlov</dd><dd class="dateInForce">1814-05-17</dd>
+    </dl></header><main class="documentBody">
+      <article class="legalArticle" data-name="§ 100" id="grl-100"><h2>§ 100</h2><p class="legalP">Ytringsfrihet.</p></article>
+    </main></body></html>`;
+  const grunnlovNn = `<html lang="nn"><body><header class="documentHeader"><dl>
+    <dd class="refid">lov/1814-05-17</dd><dd class="dokid">NL/lov/1814-05-17</dd>
+    <dd class="title">Kongeriket Noregs grunnlov</dd><dd class="dateInForce">1814-05-17</dd>
+    </dl></header><main class="documentBody">
+      <article class="legalArticle" data-name="§ 100" id="grl-100"><h2>§ 100</h2><p class="legalP">Ytringsfridom.</p></article>
     </main></body></html>`;
   db.transaction(() => {
-    documentWriter(db)(
-      build.active_generation,
-      parseDocument(html, {
-        filename,
-        member: 'nl/nl-20260115-002.xml',
-        lastModified: build.last_modified,
-      }),
-    );
+    const write = documentWriter(db);
+    for (const [member, markup] of [
+      ['nl/nl-20260115-002.xml', html],
+      ['nl/nl-20180615-038.xml', gdprHtml],
+      ['nl/nl-18140517-000.xml', grunnlovNb],
+      ['nl/nl-18140517-000-nn.xml', grunnlovNn],
+    ] as const) {
+      write(
+        build.active_generation,
+        parseDocument(markup, { filename, member, lastModified: build.last_modified }),
+      );
+    }
     db.prepare(
       `INSERT INTO search_units(id,doc_id,title,heading,body)
        SELECT p.id,p.doc_id,d.title,COALESCE(p.heading,''),p.plain_text
@@ -227,5 +267,250 @@ it('prefers the written group numeral after path filtering and keeps true ambigu
   expect(result).toMatchObject({
     partReason: 'ambiguous',
     partCandidates: [{ locator: { sourcePath: [0, 2] } }, { locator: { sourcePath: [2, 0] } }],
+  });
+});
+
+it('resolves host-less Lovdata paths, unrooted dokument/eli, and alphanumeric chapter/section labels', async () => {
+  const citations = [
+    `${refId}/§2-1`,
+    `${refId}/kap8`,
+    `${refId}/kap2A`,
+    `${refId}/§2A-6`,
+    `${refId}/§2A-6/ledd/2`,
+    `${refId}#p-2a-6`,
+    `NL/${refId}/§2-1`,
+    `dokument/NL/${refId}/§2-1`,
+    `dokument/${refId}`,
+    `eli/lov/2026/01/15/2`,
+    `eli/lov/2026/01/15/002/§2-1`,
+    `eli/lov/1814/05/17/0`,
+    `eli/lov/1814/05/17/0/§100`,
+    `lov/2018-06-15-38/gdpr/a6`,
+    `${refId} § 2-1`,
+    `lov/2018-06-15-38 gdpr/a6`,
+    `${regulation}/§1`,
+    `forskrift/2021-02-10-3/§1`,
+    `evil.example/${refId}/§2-1`,
+    `http://lovdata.no/${refId}/§2-1`,
+    `eli/lov/2023/02/30/1`,
+  ];
+  const result = success(await runToolContract(lookupCitation, { citations }));
+  expect(result).toMatchObject({
+    results: [
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: '§ 2-1' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: 'Kapittel 8' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: 'kap2A' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { elementId: 'p-2a-6' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provision: { label: '§2a-6', tail: [{ kind: 'ledd', value: 2 }] },
+        provisionCitation: { elementId: 'p-2a-6-l2' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { elementId: 'p-2a-6' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: '§ 2-1' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: '§ 2-1' },
+      },
+      { outcome: 'found', document: { refId } },
+      { outcome: 'found', document: { refId } },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: '§ 2-1' },
+      },
+      { outcome: 'found', document: { refId: 'lov/1814-05-17' } },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId: 'lov/1814-05-17' },
+        provisionCitation: { elementId: 'grl-100' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId: 'lov/2018-06-15-38' },
+        provisionCitation: { elementId: 'gdpr-a6' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: '§ 2-1' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId: 'lov/2018-06-15-38' },
+        provisionCitation: { elementId: 'gdpr-a6' },
+      },
+      { outcome: 'found', availability: 'not_found', document: { refId: regulation } },
+      { outcome: 'found', availability: 'not_found', document: { refId: regulation } },
+      { outcome: 'not_found', match: 'unparsed' },
+      { outcome: 'not_found', match: 'unparsed' },
+      { outcome: 'not_found', match: 'unparsed' },
+    ],
+  });
+
+  // Alphanumeric chapter labels and alphanumeric chapter-prefixed section labels.
+  for (const [part, sourcePath] of [
+    ['kapittel 2A', [3]],
+    ['Kapittel 2 A', [3]],
+    ['kap2A', [3]],
+    ['kapittel 14A', [4]],
+    ['§ 2A-6', [3, 1]],
+    ['§ 2 A-6', [3, 1]],
+    ['§2A-6', [3, 1]],
+    ['2A-6', [3, 1]],
+    ['§ 14A-1', [4, 1]],
+    ['§ 14 A-1', [4, 1]],
+  ] satisfies [DocumentPartInput, number[]][]) {
+    expect(success(await runToolContract(getDocument, { document: refId, part }))).toMatchObject({
+      view: 'text',
+      selection: [{ sourcePath }],
+    });
+  }
+  expect(
+    success(
+      await runToolContract(getProvision, {
+        document: refId,
+        provisions: ['§ 2A-6 annet ledd', '§ 2 A-6 annet ledd', 'kapittel 2A § 2A-6'],
+      }),
+    ),
+  ).toMatchObject({
+    provisions: [
+      { outcome: 'found', part: { elementId: 'p-2a-6-l2' } },
+      { outcome: 'found', part: { elementId: 'p-2a-6-l2' } },
+      { outcome: 'found', part: { elementId: 'p-2a-6' } },
+    ],
+  });
+
+  // Reject punktum/pkt. subdivision filters in relationship tools while keeping §1/ledd intact.
+  expect(parseSectionFilter('§1/ledd')).toEqual(['§1/ledd']);
+  for (const section of [
+    '§ 1 første punktum',
+    '§ 1 1. punktum',
+    '§ 1 1. pkt.',
+    '§ 1 pkt. 2',
+    '§ 1 siste punktum',
+    '§ 1/punktum/1',
+  ]) {
+    failure(
+      await runToolContract(findRegulations, { document: act, section }),
+      'invalid_section_filter',
+      '§ 4',
+    );
+    failure(
+      await runToolContract(listAmendments, { document: act, section }),
+      'invalid_section_filter',
+      '§ 4',
+    );
+  }
+
+  const refTopic = success(
+    await runToolContract(listReference, { topic: 'provision_addresses' }),
+  ) as { reference: { entries: { key: string; description: string }[] } };
+  const joined = refTopic.reference.entries.map((e) => `${e.key} ${e.description}`).join('\n');
+  expect(joined).toContain('punktum');
+  expect(joined).toContain('/ledd/');
+});
+
+it('resolves space-separated ISO date citations and rejects invalid calendar dates', async () => {
+  const citations = [
+    'lov 2026-01-15-2',
+    'LOV   2026-01-15-002',
+    'forskrift 2021-02-10-3',
+    'for 2021-02-10-3',
+    'FOR 2021-02-10-03',
+    'lov 1814-05-17',
+    'lov 1814-05-17-nn',
+    'lov 2026-01-15-2 § 2-1',
+    'lov 2026-01-15-2-§2-1',
+    'lov 2026-01-15-2 kapittel 8',
+    'lov 2018-06-15-38 gdpr/a6',
+    'lov 2018-06-15-38-gdpr/a6',
+    'forskrift 2021-02-10-3 § 1',
+    'lov 15. januar 2026 nr. 2',
+    'lov 2023-02-30-1',
+  ];
+  const result = success(await runToolContract(lookupCitation, { citations }));
+  expect(result).toMatchObject({
+    results: [
+      { outcome: 'found', document: { refId } },
+      { outcome: 'found', document: { refId } },
+      { outcome: 'found', document: { refId: regulation } },
+      { outcome: 'found', document: { refId: regulation } },
+      { outcome: 'found', document: { refId: regulation } },
+      { outcome: 'found', document: { refId: 'lov/1814-05-17', language: 'nb' } },
+      { outcome: 'found', document: { refId: 'lov/1814-05-17-nn', language: 'nn' } },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: '§ 2-1' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: '§ 2-1' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId },
+        provisionCitation: { label: 'Kapittel 8' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId: 'lov/2018-06-15-38' },
+        provisionCitation: { elementId: 'gdpr-a6' },
+      },
+      {
+        outcome: 'found',
+        availability: 'found',
+        document: { refId: 'lov/2018-06-15-38' },
+        provisionCitation: { elementId: 'gdpr-a6' },
+      },
+      { outcome: 'found', availability: 'not_found', document: { refId: regulation } },
+      { outcome: 'found', document: { refId } },
+      { outcome: 'not_found', match: 'unparsed' },
+    ],
   });
 });

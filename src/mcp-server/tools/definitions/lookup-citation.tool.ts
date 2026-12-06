@@ -1,7 +1,13 @@
 /** @fileoverview Resolve batches of published Norwegian legislation citations. @module mcp-server/tools/definitions/lookup-citation.tool */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { documentSummary, editionSchema, summarySchema } from '../../../lookup/document-row.js';
+import { commencementResolutionNotice } from '../../../domain/commencement.js';
+import {
+  documentMetadata,
+  documentSummary,
+  editionSchema,
+  summarySchema,
+} from '../../../lookup/document-row.js';
 import { unparsedPartNotice } from '../../../lookup/document-view.js';
 import { documentInput } from '../../../lookup/lookup-input.js';
 import { parseDocumentCitation } from '../../../lookup/parse-document-citation.js';
@@ -52,7 +58,12 @@ const citationResult = z
       .literal('mirror_not_ready')
       .optional()
       .describe('No package that could contain the unmatched citation has a readable build.'),
-    notice: z.string().optional().describe('How to recover from an unresolved citation.'),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'Recovery guidance for an unresolved citation or part, or how to find a separate commencement resolution.',
+      ),
     provision: partLocatorSchema
       .optional()
       .describe('Legal provision locator parsed from the citation.'),
@@ -159,36 +170,43 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
           };
         }
         const { document, alternatives, provision, unparsedPart } = resolution;
+        const metadata = documentMetadata(document);
+        const notice = [
+          unparsedPart ? unparsedPartNotice : undefined,
+          commencementResolutionNotice(metadata.refId, metadata.commencement),
+        ]
+          .filter(Boolean)
+          .join(' ');
         const outcome = {
           citation,
           outcome: 'found' as const,
           document: documentSummary(document),
           alternatives: alternatives.map(documentSummary),
           ...(provision && { provision }),
+          ...(notice && { notice }),
         };
-        if (unparsedPart)
-          return { ...outcome, availability: 'unparsed', notice: unparsedPartNotice };
+        if (unparsedPart) return { ...outcome, availability: 'unparsed' };
         if (!provision) return outcome;
         const selected = selectPart(documentParts(db, document), document, provision);
         if (selected.kind === 'found') {
           return {
             ...outcome,
             availability: 'found',
-            provisionCitation: citePart(document, selected.part),
+            provisionCitation: citePart(document, selected.part, metadata),
           };
         }
         if (selected.kind === 'ambiguous') {
           return {
             ...outcome,
             availability: 'ambiguous',
-            partCandidates: selected.candidates.map((node) => citePart(document, node)),
+            partCandidates: selected.candidates.map((node) => citePart(document, node, metadata)),
           };
         }
         return {
           ...outcome,
           availability: 'not_found',
           ...(selected.kind === 'unverified_address' && {
-            partCandidates: [citePart(document, selected.part)],
+            partCandidates: [citePart(document, selected.part, metadata)],
           }),
         };
       });

@@ -146,6 +146,14 @@ export function resolveDocument(
   }
   const language = languageTag(options?.language)?.toLowerCase();
   if (language) {
+    if (citation.type === 'alias') {
+      const workKeys = [...new Set(eligible.map((row) => row.work_key))];
+      eligible = db
+        .prepare<DocumentRow>(
+          'SELECT * FROM active_documents WHERE edition = ? AND work_key IN (SELECT value FROM json_each(?)) ORDER BY ref_id, record_id',
+        )
+        .all(edition, JSON.stringify(workKeys));
+    }
     const matching = eligible.filter((row) => row.language?.toLowerCase() === language);
     if (!matching.length) {
       return {
