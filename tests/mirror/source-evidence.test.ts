@@ -383,3 +383,242 @@ it('reports unavailable search coverage and invalid amendment paging on the wire
   });
   expect(invalid.content).toContainEqual({ type: 'text', text: expect.stringContaining('offset') });
 });
+
+const pollutionAct = 'lov/1981-03-13-6';
+const announcement = (refId: string, base: 'LTI' | 'SF', title: string, changes: string) =>
+  `<html lang="nb"><header class="documentHeader"><dl><dd class="refid">${refId}</dd><dd class="dokid">${base}/${refId}</dd><dd class="title">${title}</dd><dd class="dateInForce">2025-10-09</dd><dd class="changesToDocuments"><ul>${changes}</ul></dd></dl></header><main class="documentBody"><p>Kunngjøring.</p></main></html>`;
+const plainEntries = (...entries: string[]) => entries.map((entry) => `<li>${entry}</li>`).join('');
+const linkedEntries = (...entries: string[]) =>
+  entries.map((entry) => `<li><a href="${entry}">${entry}</a></li>`).join('');
+const headerEvidence = (html: string, base: 'LTI' | 'SF') =>
+  parseDocument(html, {
+    filename,
+    member: `${base.toLowerCase()}/header.xml`,
+    lastModified: build,
+  }).amendments.filter((entry) => entry.type === 'announcement_header');
+
+it('keeps the section of each linked and plain-text changesToDocuments entry (#45)', () => {
+  const sections = ['§88', '§74', '§3'].map((section) => `${pollutionAct}/${section}`);
+  const expected = (raw: (entry: string) => string) =>
+    ['§88', '§74', '§3'].map((section) => ({
+      affectedRefId: pollutionAct,
+      amendingRefId: 'forskrift/2025-10-09-2216',
+      type: 'announcement_header',
+      section,
+      partPath: section,
+      raw: raw(`${pollutionAct}/${section}`),
+    }));
+  const id = 'forskrift/2025-10-09-2216';
+  expect(
+    headerEvidence(announcement(id, 'LTI', 'Utvidelse', plainEntries(...sections)), 'LTI'),
+  ).toEqual(expected((entry) => entry));
+  expect(
+    headerEvidence(announcement(id, 'SF', 'Utvidelse', linkedEntries(...sections)), 'SF'),
+  ).toEqual(expected((entry) => entry));
+
+  const whole = 'lov/2000-01-01-1';
+  for (const [base, entries] of [
+    ['LTI', plainEntries(whole, `${whole}/§3`, `${whole}/§3`, whole, `${id}/§1`)],
+    ['SF', linkedEntries(whole, `${whole}/§3`, `${whole}/§3`, whole, `${id}/§1`)],
+  ] as const) {
+    expect(
+      headerEvidence(announcement(id, base, 'Endring', entries), base).map(
+        ({ affectedRefId, section, raw }) => ({ affectedRefId, section, raw }),
+      ),
+    ).toEqual([
+      { affectedRefId: whole, section: undefined, raw: whole },
+      { affectedRefId: whole, section: '§3', raw: `${whole}/§3` },
+    ]);
+  }
+  expect(
+    headerEvidence(
+      announcement(id, 'LTI', 'Endring', plainEntries(`${whole}/§3/ledd/2`, `${whole}/kap3`)),
+      'LTI',
+    ),
+  ).toMatchObject([
+    { section: '§3', partPath: '§3/ledd/2' },
+    { section: 'kap3', partPath: 'kap3' },
+  ]);
+});
+
+it('returns header-only instruments in section-filtered amendment traces with their unfiltered row fields (#45)', async () => {
+  const db = await store.raw();
+  const generation = Number(
+    db
+      .prepare<{ active_generation: number }>(
+        'SELECT active_generation FROM packages WHERE filename = ?',
+      )
+      .get(filename)?.active_generation,
+  );
+  const extension = 'forskrift/2025-10-09-2216';
+  const commencing = 'forskrift/2025-06-20-900';
+  const mixed = 'forskrift/2025-03-01-10';
+  const elsewhere = 'forskrift/2025-02-01-5';
+  const noted = 'lov/2025-06-20-54';
+  const write = documentWriter(db);
+  db.transaction(() => {
+    const extended = ['§88', '§74', '§3'].map((section) => `${pollutionAct}/${section}`);
+    const widening = 'Utvidelse av virkeområdet til forurensningsloven';
+    for (const [refId, base, title, entries] of [
+      [extension, 'LTI', widening, plainEntries(...extended)],
+      [extension, 'SF', widening, linkedEntries(...extended)],
+      [commencing, 'LTI', 'Ikraftsetting av lov 20. juni 2025', plainEntries(`${pollutionAct}/§3`)],
+      [mixed, 'LTI', 'Forskrift om endring', plainEntries(pollutionAct, `${pollutionAct}/§3`)],
+      [elsewhere, 'LTI', 'Forskrift om avfall', plainEntries(`${pollutionAct}/§5`)],
+    ] as const) {
+      write(
+        generation,
+        parseDocument(announcement(refId, base, title, entries), {
+          filename,
+          member: `${base.toLowerCase()}/${refId}.xml`,
+          lastModified: build,
+        }),
+      );
+    }
+    write(
+      generation,
+      parseDocument(
+        record(
+          pollutionAct,
+          'Lov om vern mot forurensninger og om avfall (forurensningsloven)',
+          `<article class="legalArticle" data-name="§3"><h2>§ 3</h2><article class="legalP">Virkeområde.</article><article class="changesToParent">Endret ved lov <a href="${noted}">20 juni 2025 nr. 54</a> (i kraft 1 juli 2025).</article></article>`,
+        ),
+        { filename, member: 'nl/nl-19810313-006.xml', lastModified: build },
+      ),
+    );
+  });
+
+  const trace = async (section?: string) =>
+    listAmendments.output.parse(
+      payload(
+        await runToolContract(listAmendments, {
+          document: pollutionAct,
+          ...(section !== undefined && { section }),
+        }),
+      ),
+    );
+  const all = await trace();
+  type Row = (typeof all.items)[number];
+  const rowFields = ({ amendingRefId, kind, status, statusBasis, effectiveDates }: Row) => ({
+    amendingRefId,
+    kind,
+    status,
+    statusBasis,
+    effectiveDates,
+  });
+  const unfiltered = new Map(all.items.map((row) => [row.amendingRefId, rowFields(row)]));
+  expect(all.items.map((row) => row.amendingRefId)).toEqual([
+    extension,
+    commencing,
+    noted,
+    mixed,
+    elsewhere,
+  ]);
+  /** Evidence per edition in source order; record IDs, not editions, order the stored rows. */
+  const sectionOf = (refId: string, items = all.items) =>
+    items
+      .find((row) => row.amendingRefId === refId)
+      ?.evidence.map((entry) => [entry.edition, entry.section, entry.wording])
+      .sort(([a], [b]) => String(a).localeCompare(String(b)));
+  expect(sectionOf(extension)).toEqual(
+    ['consolidated', 'promulgated'].flatMap((edition) =>
+      ['§88', '§74', '§3'].map((section) => [edition, section, `${pollutionAct}/${section}`]),
+    ),
+  );
+  expect(sectionOf(mixed)).toEqual([
+    ['promulgated', undefined, pollutionAct],
+    ['promulgated', '§3', `${pollutionAct}/§3`],
+  ]);
+
+  const s3 = await trace('§ 3');
+  expect(s3.items.map((row) => row.amendingRefId)).toEqual([extension, commencing, noted, mixed]);
+  expect(s3.items.map(rowFields)).toEqual(s3.items.map((row) => unfiltered.get(row.amendingRefId)));
+  expect(unfiltered.get(commencing)?.kind).toBe('commencement');
+  expect(unfiltered.get(extension)).toMatchObject({
+    kind: 'amendment',
+    statusBasis: 'amending_record_commencement',
+    effectiveDates: ['2025-10-09'],
+  });
+  expect(sectionOf(extension, s3.items)).toEqual([
+    ['consolidated', '§3', `${pollutionAct}/§3`],
+    ['promulgated', '§3', `${pollutionAct}/§3`],
+  ]);
+  expect(sectionOf(mixed, s3.items)).toEqual([['promulgated', '§3', `${pollutionAct}/§3`]]);
+
+  const s88 = await trace('§ 88');
+  expect(s88.items.map((row) => row.amendingRefId)).toEqual([extension]);
+  expect((await trace('§ 5')).items.map((row) => row.amendingRefId)).toEqual([elsewhere]);
+});
+
+it('serves stored line-start escapes in provision Markdown and amendment wording (#44)', async () => {
+  const { getProvision } = await import('@/mcp-server/tools/definitions/get-provision.tool.js');
+  const db = await store.raw();
+  const generation = Number(
+    db
+      .prepare<{ active_generation: number }>(
+        'SELECT active_generation FROM packages WHERE filename = ?',
+      )
+      .get(filename)?.active_generation,
+  );
+  const law = 'lov/1999-12-22-105';
+  db.transaction(() =>
+    documentWriter(db)(
+      generation,
+      parseDocument(
+        record(
+          law,
+          'Lov om rettshjelp',
+          `<article class="legalArticle" data-name="§1"><h2>§ 1</h2><article class="numberedLegalP" data-numerator="1">1. Første punkt.</article><article class="legalP">1) Andre ledd.</article><article class="changesToParent">Endra ved lov <a href="lov/2024-06-14-38">14. juni 2024 nr. 38</a>.</article></article>`,
+        ),
+        { filename, member: 'nl/nl-19991222-105.xml', lastModified: build },
+      ),
+    ),
+  );
+  const read = getProvision.output.parse(
+    payload(await runToolContract(getProvision, { document: law, provisions: ['§ 1'] })),
+  );
+  const provision = read.found ? read.provisions?.[0] : undefined;
+  if (provision?.outcome !== 'found' || !provision.part) throw new Error('Expected § 1');
+  expect(provision.part.markdown).toContain('1\\. Første punkt.\n\n1\\) Andre ledd.');
+  expect(provision.part.markdown).not.toMatch(/\\\d/u);
+  const trace = listAmendments.output.parse(
+    payload(await runToolContract(listAmendments, { document: law })),
+  );
+  expect(trace.items[0]?.evidence[0]?.wording).toBe(
+    'Endra ved lov [14\\. juni 2024 nr. 38](<https://lovdata.no/lov/2024-06-14-38>).',
+  );
+});
+
+it('keeps letter-suffixed legal-area codes and finds the record by them', async () => {
+  const law = 'lov/2017-06-16-43';
+  const parsed = parseDocument(
+    record(
+      law,
+      'Lov om prøvemiljø',
+      '<p>Miljø.</p>',
+      '<dd class="legalArea"><ul><li><a href="legal-areas/33a">Miljø</a> &gt; <a href="legal-areas/33a.03">Avfall</a></li><li><a href="legal-areas/17.02a">Skatt</a> &gt; <a href="legal-areas/24.04.07a">Toll</a></li><li><a href="legal-areas/11.03">Offentlig forvaltning</a></li></ul></dd>',
+    ),
+    { filename, member: 'nl/nl-20170616-043.xml', lastModified: build },
+  );
+  expect(parsed.legalAreas.map((area) => area.code)).toEqual([
+    '33a',
+    '33a.03',
+    '17.02a',
+    '24.04.07a',
+    '11.03',
+  ]);
+  const db = await store.raw();
+  const generation = Number(
+    db
+      .prepare<{ active_generation: number }>(
+        'SELECT active_generation FROM packages WHERE filename = ?',
+      )
+      .get(filename)?.active_generation,
+  );
+  db.transaction(() => documentWriter(db)(generation, parsed));
+  for (const legalArea of ['33a', '17.02A']) {
+    expect(
+      payload(await runToolContract(searchDocuments, { legalArea, kinds: ['law'] })),
+    ).toMatchObject({ total: 1, items: [{ refId: law }] });
+  }
+});

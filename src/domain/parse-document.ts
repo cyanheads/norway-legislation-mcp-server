@@ -129,39 +129,44 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
         return link ? [link] : [];
       }),
     );
-  const basis = (rawHeaders.get('basedOn') ?? []).flatMap((element) => {
-    const descendants = [...elements(element)];
-    const items = descendants.filter((node) => node.tagName === 'li');
-    return (items.length ? items : [element]).flatMap((item) => {
-      const links = [...elements(item)].flatMap((node) => {
-        const link = node.tagName === 'a' ? linkOf(node, url) : undefined;
-        return link?.refId ? [link] : [];
-      });
-      if (links.length) return links;
-      const text = sourceText(item);
-      return [
-        ...text.matchAll(
-          /(?:lov|forskrift)\/\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?(?:\/[^\s,;]+)?/giu,
-        ),
-      ].flatMap(([raw]) => {
-        const targetUrl = publishedUrl(raw);
-        const target = targetUrl && identifyLink(targetUrl);
-        return target && targetUrl
-          ? [
-              {
-                raw,
-                text,
-                url: targetUrl,
-                refId: target.refId,
-                ...(target.section && { section: target.section }),
-              },
-            ]
-          : [];
+  /** Each list item's linked legislation, else the refIDs written in its text with their part paths. */
+  const headerEntries = (key: string): SourceLink[] =>
+    (rawHeaders.get(key) ?? []).flatMap((element) => {
+      const items = [...elements(element)].filter((node) => node.tagName === 'li');
+      return (items.length ? items : [element]).flatMap((item) => {
+        const links = [...elements(item)].flatMap((node) => {
+          const link = node.tagName === 'a' ? linkOf(node, url) : undefined;
+          return link?.refId ? [link] : [];
+        });
+        if (links.length) return links;
+        const text = sourceText(item);
+        return [
+          ...text.matchAll(
+            /(?:lov|forskrift)\/\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?(?:\/[^\s,;]+)?/giu,
+          ),
+        ].flatMap(([raw]) => {
+          const targetUrl = publishedUrl(raw);
+          const target = targetUrl && identifyLink(targetUrl);
+          return target && targetUrl
+            ? [
+                {
+                  raw,
+                  text,
+                  url: targetUrl,
+                  refId: target.refId,
+                  ...(target.section && { section: target.section }),
+                },
+              ]
+            : [];
+        });
       });
     });
-  });
+  const basis = headerEntries('basedOn');
+  // Lovdata area codes are dotted numbers whose segments may end in a letter, such as 33a.03.
   const legalAreas = headerLinks('legalArea').flatMap((link) => {
-    const code = /(?:^|\/)legal-areas\/(\d+(?:\.\d+)*)(?:[/?#]|$)/iu.exec(link.raw)?.[1];
+    const code = /(?:^|\/)legal-areas\/(\d+[a-z]?(?:\.\d+[a-z]?)*)(?:[/?#]|$)/iu.exec(
+      link.raw,
+    )?.[1];
     return code ? [{ code, ...(link.text && { name: link.text }) }] : [];
   });
   const changes: AmendmentEvidence[] = [];
@@ -169,21 +174,23 @@ export function parseDocument(html: string, source: DocumentSource): ParsedDocum
     edition === 'consolidated'
       ? headerCommencementLinks(rawHeaders.get('miscInformation') ?? [], url)
       : new Set<string>();
-  const headerTargets = new Map<string, string>();
-  for (const link of headerLinks('changesToDocuments'))
-    if (link.refId) headerTargets.set(link.refId, link.raw);
-  for (const raw of headers.changesToDocuments ?? []) {
-    for (const match of raw.matchAll(
-      /(?:lov|forskrift)\/\d{4}-\d{2}-\d{2}(?:-\d+)?(?:-[\p{L}][\p{L}\d-]*)?/giu,
-    )) {
-      const target = normalizeRefId(match[0]);
-      if (target && !headerTargets.has(target)) headerTargets.set(target, match[0]);
-    }
+  // One evidence row per named target address; a section-less row only for a whole-document entry.
+  const headerTargets = new Map<string, AmendmentEvidence>();
+  for (const entry of headerEntries('changesToDocuments')) {
+    const target = identifyLink(entry.url);
+    if (!target || target.refId === refId) continue;
+    const { refId: affectedRefId, ...address } = target;
+    const key = JSON.stringify([affectedRefId, address.partPath]);
+    if (!headerTargets.has(key))
+      headerTargets.set(key, {
+        affectedRefId,
+        amendingRefId: refId,
+        ...address,
+        type: 'announcement_header',
+        raw: entry.raw,
+      });
   }
-  for (const [affectedRefId, raw] of headerTargets) {
-    if (affectedRefId !== refId)
-      changes.push({ affectedRefId, amendingRefId: refId, type: 'announcement_header', raw });
-  }
+  changes.push(...headerTargets.values());
   const rawShortTitle = value('titleShort');
   const shortParts = rawShortTitle?.split(/\s+[–—]\s+/u);
   const inferredAbbreviation =

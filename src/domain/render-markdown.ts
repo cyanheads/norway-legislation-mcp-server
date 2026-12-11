@@ -27,10 +27,16 @@ function escapeHtml(value: string): string {
     .replaceAll('"', '&quot;');
 }
 
+/**
+ * Escapes inline syntax everywhere, then whatever would open a CommonMark block at the start of a
+ * line, after any indentation: the delimiter of a list number (`1\.`, `1\)`), a leading `#`, `-`,
+ * `+`, `=` or `~`, and a `.` before whitespace. Escaping the start of every text node covers each
+ * line start the renderer emits from source text: block starts, hard breaks and list items.
+ */
 function escapeMarkdown(value: string): string {
   return value
     .replace(/[\\`*_[\]<>]/gu, '\\$&')
-    .replace(/(^|\n)([>#]|[-+.]\s|\d+\.(?=\s))/gu, '$1\\$2');
+    .replace(/^([ \t]*)(?:(\d{1,9})([.)])(?=[ \t]|$)|([#+=~-]|\.(?=\s)))/gmu, '$1$2\\$3$4');
 }
 
 function destination(url: string): string {
@@ -141,7 +147,9 @@ export function markdownRenderer(documentUrl: string): (nodes: Node[]) => string
     if (/^h[1-6]$/u.test(tag)) return `\n\n${'#'.repeat(Number(tag[1]))} ${content.trim()}\n\n`;
     if (tag === 'li') {
       const marker = attr(node, 'data-name');
-      return `\n\n${marker ? escapeMarkdown(marker).replace(/\.$/u, '\\.') : '-'} ${content.trim()}\n\n`;
+      const printed =
+        !marker || marker === '-' ? '-' : escapeMarkdown(marker).replace(/(?<!\\)\.$/u, '\\.');
+      return `\n\n${printed} ${content.trim()}\n\n`;
     }
     if (tag === 'strong' || tag === 'b') return content.trim() ? `**${content.trim()}**` : content;
     if (tag === 'em' || tag === 'i') return content.trim() ? `*${content.trim()}*` : content;
