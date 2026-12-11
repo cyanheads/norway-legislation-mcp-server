@@ -11,7 +11,7 @@ import {
   statusBasisSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
-import { parseSectionFilter } from '../../../lookup/parse-section-filter.js';
+import { parseSectionFilter, sectionFilter } from '../../../lookup/parse-section-filter.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
@@ -68,7 +68,9 @@ export const findRegulations = tool('norlaw_find_regulations', {
       .string()
       .trim()
       .min(1)
-      .describe('Citation, title or exact record ID of an Act or another consolidated authority.'),
+      .describe(
+        'Citation, title or exact record ID of an Act or another consolidated authority. A whole section in the citation, such as forurensningsloven § 9, filters like section, and a subdivision filters on its whole section. A chapter, element anchor or unreadable part is not applied. A notice reports any part not applied exactly; section takes precedence.',
+      ),
     section: optionalText.describe(
       'Restrict to a section cited by the legal-basis edge, such as § 4.',
     ),
@@ -94,7 +96,12 @@ export const findRegulations = tool('norlaw_find_regulations', {
     scope: z.string().describe('Legal-basis and local coverage.'),
   }),
   enrichment: {
-    notice: z.string().optional().describe('Resolution or empty-result guidance.'),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'Resolution or empty-result guidance, and any part in document the filter did not apply exactly.',
+      ),
   },
   errors: [
     {
@@ -154,7 +161,11 @@ export const findRegulations = tool('norlaw_find_regulations', {
       }
       const act = documentSummary(r.document);
       const ref = r.document.work_key;
-      const sections = i.section ? parseSectionFilter(i.section) : undefined;
+      const filter = sectionFilter(
+        r,
+        i.section === undefined ? undefined : parseSectionFilter(i.section),
+      );
+      const { sections } = filter;
       const direct = sections
         ? 'e.target_ref_id=? AND e.target_section IN (SELECT value FROM json_each(?))'
         : 'e.target_ref_id=?';
@@ -230,13 +241,14 @@ export const findRegulations = tool('norlaw_find_regulations', {
           paths: paths.get(d.id) ?? [],
         };
       });
-      if (total === 0) {
-        ctx.enrich.notice(
-          isAct
+      const empty =
+        total > 0
+          ? undefined
+          : isAct
             ? 'Try the Act without a section, a wider status, or includeLocal for local announcements.'
-            : 'Try the authority without a section, a wider status, or includeLocal for local announcements.',
-        );
-      }
+            : 'Try the authority without a section, a wider status, or includeLocal for local announcements.';
+      const notice = [filter.notice, empty].filter((text) => text !== undefined).join(' ');
+      if (notice) ctx.enrich.notice(notice);
       return {
         ...context,
         ...p,

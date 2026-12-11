@@ -1,6 +1,7 @@
 /** @fileoverview Search active legislation with ranked FTS5 provision hits. @module tools/search-text */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
   type DocumentRow,
   documentSummary,
@@ -9,7 +10,7 @@ import {
 } from '../../../lookup/document-row.js';
 import { parseDocumentCitation } from '../../../lookup/parse-document-citation.js';
 import { parsePartLocator } from '../../../lookup/parse-part-locator.js';
-import { parseSectionFilter } from '../../../lookup/parse-section-filter.js';
+import { groupLabel, parseSectionFilter } from '../../../lookup/parse-section-filter.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
@@ -53,7 +54,7 @@ const textRanking =
   'Heading and body matches rank ahead of title-only matches, each ordered by local FTS5 BM25 (title 4, heading 2, body 1). Documents with only title matches return one hit at the earliest source position. Excerpts show matching body or heading text when present, otherwise the matching title, marking hits with ⟦ and ⟧.';
 const contentHitSql =
   "(bm25(search_fts,0,1,1)<0 AND NOT (b.heading IS NULL AND b.label IS NULL AND rtrim(b.plain_text,'.')=rtrim(d.title,'.')))";
-const chapterLabel = /^(?:kap|del|vedlegg)(?:\d+[a-zæøå]?|[ivxlcdm]+)$/iu;
+const conjunction = new Intl.ListFormat('en', { type: 'conjunction' });
 export const searchText = tool('norlaw_search_text', {
   title: 'Search Norwegian legislation text',
   annotations: readOnly,
@@ -93,7 +94,9 @@ export const searchText = tool('norlaw_search_text', {
       .array(z.string().trim().min(1))
       .min(1)
       .optional()
-      .describe('Restrict to these document citations or record IDs.'),
+      .describe(
+        'Restrict to these document citations or record IDs. Each document is searched whole: a part in a citation, such as § 14-9, is not applied, and a notice reports it.',
+      ),
   }),
   output: z.object({
     ...resultFields,
@@ -115,7 +118,12 @@ export const searchText = tool('norlaw_search_text', {
       .describe('Source document filters and citation targets unavailable to the search.'),
   }),
   enrichment: {
-    notice: z.string().optional().describe('Guidance when there are no hits.'),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'Guidance when there are no hits, and on parts in documents entries, which are searched whole.',
+      ),
   },
   errors: [
     {
@@ -181,8 +189,8 @@ export const searchText = tool('norlaw_search_text', {
         (embedded.tail ||
           embedded.chapterPath ||
           embedded.elementId ||
-          chapterLabel.test(embedded.label))) ||
-      (i.cites?.section && (!explicit || chapterLabel.test(explicit.label)))
+          groupLabel.test(embedded.label))) ||
+      (i.cites?.section && (!explicit || groupLabel.test(explicit.label)))
     ) {
       throw ctx.fail(
         'invalid_citation_target',
@@ -200,6 +208,7 @@ export const searchText = tool('norlaw_search_text', {
       const p = baseFilters(i, scope);
       if (expression) where(p, 'search_fts MATCH ?', expression);
       const ids: number[] = [];
+      const wholeParts: string[] = [];
       const unresolved: {
         input: string;
         reason: string;
@@ -207,8 +216,10 @@ export const searchText = tool('norlaw_search_text', {
       }[] = [];
       for (const doc of i.documents ?? []) {
         const r = resolveDocument(db, doc, { edition: scope.edition });
-        if (r.found) ids.push(r.document.id);
-        else
+        if (r.found) {
+          ids.push(r.document.id);
+          if (r.provision !== undefined || r.unparsedPart !== undefined) wholeParts.push(doc);
+        } else
           unresolved.push({
             input: doc,
             reason: r.reason,
@@ -311,23 +322,26 @@ export const searchText = tool('norlaw_search_text', {
           wholeBody: sourcePath.length === 0,
         });
       }
+      const listed = conjunction.format(wholeParts.map((doc) => `"${escapeMarkdownInline(doc)}"`));
+      const partNotice = wholeParts.length
+        ? `Searched each document whole: documents does not filter by part, so ${wholeParts.length === 1 ? `the part in ${listed} was` : `the parts in ${listed} were`} not applied. Read a part with norlaw_get_provision.`
+        : undefined;
+      let empty: string | undefined;
       if (total === 0) {
-        if (targetNotice) ctx.enrich.notice(targetNotice);
+        if (targetNotice) empty = targetNotice;
         else if (i.documents && ids.length === 0) {
-          ctx.enrich.notice(
-            'Resolve the source documents in unresolved or remove the documents filter.',
-          );
+          empty = 'Resolve the source documents in unresolved or remove the documents filter.';
         } else if (i.cites) {
           const linkNotice = sections
             ? 'Check the source scope and filters, or supply only the instrument name or ID to find any link to it.'
             : 'Check the source scope and filters for passages linking to the cited instrument.';
-          ctx.enrich.notice(expression ? `Try a broader text query. ${linkNotice}` : linkNotice);
+          empty = expression ? `Try a broader text query. ${linkNotice}` : linkNotice;
         } else {
-          ctx.enrich.notice(
-            'Try Bokmål or Nynorsk spelling, a word prefix with *, or a wider status filter.',
-          );
+          empty = 'Try Bokmål or Nynorsk spelling, a word prefix with *, or a wider status filter.';
         }
       }
+      const notice = [partNotice, empty].filter((text) => text !== undefined).join(' ');
+      if (notice) ctx.enrich.notice(notice);
       return {
         ...context,
         ...pagination,

@@ -701,7 +701,7 @@ it('classifies announcement-header-only commencement resolutions while keeping a
   }
   expect(byId.get('lov/2010-01-01-1')?.kind).toBe('amendment');
   expect(byId.get('lov/2010-01-01-1')?.title).toBeUndefined();
-  expect(PARSER_VERSION).toBe(8);
+  expect(PARSER_VERSION).toBe(9);
   expect(listAmendments.output.shape.items.element.shape.kind.description).toMatch(/commencement/i);
 });
 
@@ -740,4 +740,74 @@ it('narrows changeNotes[].raw to each act clause in norlaw_get_provision while p
   expect(s1410.part.changeNotes[0]?.raw).toBe(
     '[17 juni 2022 nr. 42](<https://lovdata.no/lov/2022-06-17-42>) (i kraft straks).',
   );
+});
+
+it('keeps undated amendment rows under a date range with neither bound (#46)', async () => {
+  const constitution = 'lov/1814-05-17';
+  const undated = 'forskrift/1984-07-27-1479';
+  const dated = 'forskrift/2003-06-27-767';
+  const db = await store.raw();
+  const generation = Number(
+    db
+      .prepare<{ active_generation: number }>(
+        'SELECT active_generation FROM packages WHERE filename = ?',
+      )
+      .get(filename)?.active_generation,
+  );
+  const write = documentWriter(db);
+  db.transaction(() => {
+    write(
+      generation,
+      parseDocument(
+        `<html lang="nb"><header class="documentHeader"><dl><dd class="refid">${constitution}</dd><dd class="dokid">NL/${constitution}</dd><dd class="title">Kongeriket Norges Grunnlov</dd></dl></header><main class="documentBody">${section(
+          '57',
+          note(
+            `Endret ved grunnlovsvedtak 30 mai 1984 kunngjort ved ${actLink(undated, 'res. 27 juli 1984 nr. 1479')}, 26 mai 2003 kunngjort ved ${actLink(dated, 'res. 27 juni 2003 nr. 767')}.`,
+          ),
+        )}</main></html>`,
+        { filename, member: 'nl/date-range-constitution.xml', lastModified: build },
+      ),
+    );
+    write(
+      generation,
+      parseDocument(
+        `<html lang="no"><header class="documentHeader"><dl><dd class="dokid">LTI/${dated}</dd><dd class="dateInForce">2003-05-26</dd><dd class="changesToDocuments"><ul><li>${constitution}</li></ul></dd><dd class="dateOfPublication">2003-06-27</dd><dd class="journalNumber">2003-0570</dd><dd class="title">Kunngjøring av Grunnlovsbestemmelse om endring av Grunnloven § 57.</dd><dd class="refid">${dated}</dd></dl></header><main class="documentBody"><p>Stortinget har 26. mai 2003 vedtatt følgende endring i Grunnloven.</p></main></html>`,
+        { filename, member: 'lti/date-range-announcement.xml', lastModified: build },
+      ),
+    );
+  });
+
+  const omitted = await runToolContract(listAmendments, { document: constitution });
+  expect(listAmendments.output.parse(omitted.structuredContent)).toMatchObject({
+    total: 2,
+    items: [
+      { amendingRefId: dated, promulgationDate: '2003-06-27', effectiveDates: ['2003-05-26'] },
+      {
+        amendingRefId: undated,
+        status: 'unknown',
+        statusBasis: 'unavailable',
+        effectiveDates: [],
+        sources: ['note'],
+        records: [],
+      },
+    ],
+  });
+  expect(
+    listAmendments.output.parse(omitted.structuredContent).items[1]?.promulgationDate,
+  ).toBeUndefined();
+  for (const ranges of [{ promulgation: {} }, { inForce: {} }, { promulgation: {}, inForce: {} }]) {
+    const result = await runToolContract(listAmendments, { document: constitution, ...ranges });
+    expect(result.structuredContent, JSON.stringify(ranges)).toEqual(omitted.structuredContent);
+    expect(result.content, JSON.stringify(ranges)).toEqual(omitted.content);
+  }
+  for (const ranges of [
+    { promulgation: { from: '1800-01-01' } },
+    { promulgation: { to: '2999-12-31' } },
+    { inForce: { from: '1800-01-01' } },
+    { inForce: { to: '2999-12-31' } },
+  ]) {
+    expect(await list({ document: constitution, ...ranges }), JSON.stringify(ranges)).toMatchObject(
+      { total: 1, items: [{ amendingRefId: dated }] },
+    );
+  }
 });

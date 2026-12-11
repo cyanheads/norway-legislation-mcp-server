@@ -10,7 +10,7 @@ import {
   sourceBuildSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
-import { parseSectionFilter } from '../../../lookup/parse-section-filter.js';
+import { parseSectionFilter, sectionFilter } from '../../../lookup/parse-section-filter.js';
 import { sourcePartLocatorSchema } from '../../../lookup/part-schema.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
@@ -136,12 +136,18 @@ export const listAmendments = tool('norlaw_list_amendments', {
   input: z.strictObject({
     ...paging,
     limit: paging.limit.describe('Amending instruments per page, capped at 500. Defaults to 25.'),
-    document: z.string().trim().min(1).describe('Document citation or exact record ID.'),
+    document: z
+      .string()
+      .trim()
+      .min(1)
+      .describe(
+        'Document citation or exact record ID. A whole section in the citation, such as arbeidsmiljøloven § 14-9, filters like section, and a subdivision filters on its whole section. A chapter, element anchor or unreadable part is not applied. A notice reports any part not applied exactly; section takes precedence.',
+      ),
     section: optionalText.describe(
       'Match a whole section such as § 4 or 14-9, or an exact authored part label.',
     ),
-    promulgation: dateRange.optional().describe('Promulgation date range.'),
-    inForce: dateRange.optional().describe('Effective date range.'),
+    promulgation: dateRange.describe('Promulgation date range.'),
+    inForce: dateRange.describe('Effective date range.'),
     includePending: z.boolean().default(true).describe('Include pending-only amendments.'),
     includeWithdrawn: z.boolean().default(false).describe('Include fully withdrawn amendments.'),
   }),
@@ -157,7 +163,9 @@ export const listAmendments = tool('norlaw_list_amendments', {
     notice: z
       .string()
       .optional()
-      .describe('Guidance when the affected document cannot be resolved.'),
+      .describe(
+        'Guidance when the affected document cannot be resolved, or on a part in document the section filter did not apply exactly.',
+      ),
   },
   errors: [
     {
@@ -177,11 +185,11 @@ export const listAmendments = tool('norlaw_list_amendments', {
     },
   ],
   handler(i, ctx) {
-    const section = i.section ? JSON.stringify(parseSectionFilter(i.section)) : undefined;
+    const explicit = i.section === undefined ? undefined : parseSectionFilter(i.section);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness);
       const scope =
-        'Gazette announcement headers begin in 2001. Section filtering uses linked notes and explicit targets. Structured part-level targets occur in some recent laws, particularly from 2023 onward.';
+        'Gazette announcement headers begin in 2001. Section filtering uses linked notes, explicit targets and announcement-header entries that name a section. Structured part-level targets occur in some recent laws, particularly from 2023 onward.';
       const r = resolveDocument(db, i.document, { crossEdition: true });
       if (!r.found) {
         ctx.enrich.notice(r.notice);
@@ -193,6 +201,9 @@ export const listAmendments = tool('norlaw_list_amendments', {
           candidates: r.candidates.map(documentSummary),
         };
       }
+      const filter = sectionFilter(r, explicit);
+      if (filter.notice) ctx.enrich.notice(filter.notice);
+      const section = filter.sections && JSON.stringify(filter.sections);
       type EvidenceRow = Parameters<typeof sourceBuild>[0] & {
         data: string;
         record_id: string;
@@ -284,7 +295,7 @@ export const listAmendments = tool('norlaw_list_amendments', {
             gazetteNotes: m.gazetteNotes,
           });
       }
-      const inRange = (v: string | undefined, range: z.infer<typeof dateRange>) =>
+      const inRange = (v: string | undefined, range: NonNullable<z.infer<typeof dateRange>>) =>
         v !== undefined && (!range.from || v >= range.from) && (!range.to || v <= range.to);
       const items: Item[] = [];
       for (const g of grouped.values()) {

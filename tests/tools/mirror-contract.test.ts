@@ -391,6 +391,60 @@ describe('with active source packages', () => {
     });
   });
 
+  it('parses a date range with neither bound as absent and keeps every other validation outcome (#46)', async () => {
+    const { dateRange } = await import('@/search/filters.js');
+    const field = z.strictObject({ range: dateRange.optional() });
+    for (const [range, expected] of [
+      [undefined, undefined],
+      [{}, undefined],
+      [{ from: '2020-01-01' }, { from: '2020-01-01' }],
+      [{ to: '2020-01-01' }, { to: '2020-01-01' }],
+      [
+        { from: '2020-01-01', to: '2020-01-01' },
+        { from: '2020-01-01', to: '2020-01-01' },
+      ],
+    ] as const) {
+      const parsed = field.safeParse(range === undefined ? {} : { range });
+      expect(parsed.success, JSON.stringify(range)).toBe(true);
+      expect(parsed.data?.range, JSON.stringify(range)).toEqual(expected);
+    }
+    for (const [range, code] of [
+      [{ from: '' }, 'invalid_format'],
+      [{ to: '' }, 'invalid_format'],
+      [{ from: null }, 'invalid_type'],
+      [{ from: '2021-01-01', to: '2020-01-01' }, 'custom'],
+      [{ since: '2020-01-01' }, 'unrecognized_keys'],
+      [null, 'invalid_type'],
+    ] as const) {
+      expect(
+        field.safeParse({ range }).error?.issues.map((issue) => issue.code),
+        JSON.stringify(range),
+      ).toEqual([code]);
+    }
+  });
+
+  it('searches with a bound-less date range exactly as without it, filters included (#46)', async () => {
+    const omitted = await runToolContract(searchDocuments, {});
+    const expected = success(omitted);
+    expect(expected).toMatchObject({ total: 3 });
+    for (const ranges of [
+      { promulgation: {} },
+      { inForce: {} },
+      { promulgation: {}, inForce: {} },
+    ]) {
+      const result = await runToolContract(searchDocuments, ranges);
+      expect(success(result), JSON.stringify(ranges)).toEqual(expected);
+      expect(result.content, JSON.stringify(ranges)).toEqual(omitted.content);
+    }
+    expect(
+      success(await runToolContract(searchDocuments, { promulgation: { from: '1800-01-01' } })),
+    ).toMatchObject({ total: 0, items: [], filters: { promulgation: { from: '1800-01-01' } } });
+    invalid(
+      await runToolContract(searchDocuments, { promulgation: { from: '' } }),
+      'promulgation.from',
+    );
+  });
+
   it('pages global FTS hits and reads a matching source selector', async () => {
     const query = { query: 'skjær*', limit: 1 };
     const first = searchText.output.parse(success(await runToolContract(searchText, query)));
@@ -612,6 +666,99 @@ describe('with active source packages', () => {
       status: 'ready',
       advertised: { filename: 'gjeldende-lover.tar.bz2', sizeBytes: 512 },
       active: { filename: 'gjeldende-lover.tar.bz2', sizeBytes: 512 },
+    });
+  });
+
+  /** Seeded last: these laws change the legal-area and ministry vocabulary the tests above pin. */
+  describe('with laws sharing legal areas at different array positions', () => {
+    const areaPath = (...areas: [string, string][]) =>
+      `<li>${areas.map(([code, name]) => `<a href="legal-areas/${code}" title="${name}">${name}</a>`).join(' &gt; ')}</li>`;
+    const transport: [string, string] = ['33', 'Transport og kommunikasjoner'];
+    const shipping: [string, string] = ['33.05', 'Skipsfart'];
+    const laws = [
+      [
+        'lov/2019-03-01-11',
+        'Samferdselsdepartementet',
+        areaPath(['29', 'Stats-, statsforfatnings- og statsborgerrett'], ['29.01', 'Forsvaret']) +
+          areaPath(transport, shipping),
+      ],
+      [
+        'lov/2019-03-01-12',
+        'Samferdselsdepartementet',
+        areaPath(transport, shipping) +
+          areaPath(['20', 'Landbruk, jakt og skogbruk'], ['20.07', 'Reindrift']),
+      ],
+      [
+        'lov/2019-03-01-13',
+        'Arbeids- og inkluderingsdepartementet',
+        areaPath(
+          ['24', 'Pensjons- og trygderett'],
+          ['24.04', 'Ytelser ved sykdom m.m.'],
+          ['24.04.07', 'Arbeidsavklaringspenger'],
+        ),
+      ],
+    ] as const;
+
+    beforeAll(async () => {
+      const [{ parseDocument }, { documentWriter }] = await Promise.all([
+        import('@/domain/parse-document.js'),
+        import('@/mirror/write-document.js'),
+      ]);
+      const filename = 'gjeldende-lover.tar.bz2';
+      const db = await store.raw();
+      const generation = db
+        .prepare<{ active_generation: number }>(
+          'SELECT active_generation FROM packages WHERE filename = ?',
+        )
+        .get(filename)?.active_generation;
+      if (generation === undefined) throw new Error('Expected an active laws generation');
+      const write = documentWriter(db);
+      db.transaction(() => {
+        for (const [refId, ministry, areas] of laws) {
+          write(
+            generation,
+            parseDocument(
+              `<html lang="nb"><body><header class="documentHeader"><dl><dd class="refid">${refId}</dd><dd class="dokid">NL/${refId}</dd><dd class="title">Lov om områdeprøve ${refId.slice(-2)}</dd><dd class="dateInForce">2019-03-01</dd><dd class="ministry"><ul><li>${ministry}</li></ul></dd><dd class="legalArea"><ul>${areas}</ul></dd></dl></header><main class="documentBody"><p>Områdeprøve.</p></main></body></html>`,
+              {
+                filename,
+                member: `nl/${refId.replaceAll('/', '-')}.xml`,
+                lastModified: '2025-11-01T00:00:00.000Z',
+              },
+            ),
+          );
+        }
+      });
+    });
+
+    it('lists each legal area code once, ordered by code, whatever its array position (#41)', async () => {
+      const result = listReference.output.parse(
+        success(await runToolContract(listReference, { topic: 'legal_areas' })),
+      );
+      expect(result.reference.entries).toEqual([
+        { key: '14.2', description: 'Arkiv', parent: '14' },
+        { key: '20', description: 'Landbruk, jakt og skogbruk' },
+        { key: '20.07', description: 'Reindrift', parent: '20' },
+        { key: '24', description: 'Pensjons- og trygderett' },
+        { key: '24.04', description: 'Ytelser ved sykdom m.m.', parent: '24' },
+        { key: '24.04.07', description: 'Arbeidsavklaringspenger', parent: '24' },
+        { key: '29', description: 'Stats-, statsforfatnings- og statsborgerrett' },
+        { key: '29.01', description: 'Forsvaret', parent: '29' },
+        { key: '33', description: 'Transport og kommunikasjoner' },
+        { key: '33.05', description: 'Skipsfart', parent: '33' },
+      ]);
+    });
+
+    it('keeps the ministry vocabulary grouped by normalized name', async () => {
+      const result = listReference.output.parse(
+        success(await runToolContract(listReference, { topic: 'ministries' })),
+      );
+      expect(result.reference.entries).toEqual(
+        [
+          'Arbeids- og inkluderingsdepartementet',
+          'Samferdselsdepartementet',
+          'Testdepartementet',
+        ].map((name) => ({ key: name, description: name })),
+      );
     });
   });
 });

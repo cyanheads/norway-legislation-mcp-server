@@ -18,6 +18,10 @@ export const optionalText = z.preprocess(
   (value) => (typeof value === 'string' ? value.trim() || undefined : value),
   z.string().optional(),
 );
+/**
+ * Inclusive date range. A range with neither bound parses as absent and filters nothing.
+ * `overwrite` leaves the emitted JSON Schema unchanged; a `.transform()` cannot be emitted in output mode.
+ */
 export const dateRange = z
   .strictObject({
     from: z.iso.date().optional().describe('Inclusive first date.'),
@@ -26,7 +30,9 @@ export const dateRange = z
   .refine(
     (d) => !d.from || !d.to || d.from <= d.to,
     'The first date must precede or equal the last date.',
-  );
+  )
+  .optional()
+  .overwrite((d) => (d?.from === undefined && d?.to === undefined ? undefined : d));
 export const paging = {
   limit: z
     .number()

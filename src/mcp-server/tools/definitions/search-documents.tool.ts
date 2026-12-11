@@ -44,8 +44,8 @@ const input = z.strictObject({
   ministry: optionalText.describe('Exact ministry name, case-insensitive.'),
   appliesTo: optionalText.describe('Place tokens from the published applicability field.'),
   celex: optionalText.describe('CELEX number of a cited European Union act.'),
-  promulgation: dateRange.optional().describe('Promulgation date range.'),
-  inForce: dateRange.optional().describe('Range containing a recorded commencement date.'),
+  promulgation: dateRange.describe('Promulgation date range.'),
+  inForce: dateRange.describe('Range containing a recorded commencement date.'),
   sort: z
     .enum(['date', 'last_change', 'title', 'relevance'])
     .optional()

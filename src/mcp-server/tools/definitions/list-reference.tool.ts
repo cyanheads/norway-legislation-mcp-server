@@ -36,8 +36,19 @@ const examples: Record<
   ],
   provision_addresses: [
     ['lov/1814-05-17', 'An unnumbered Act can be cited by its date.'],
+    [
+      'lov av 17. juni 2005 nr 62',
+      'Dated citation as Lovdata prints it: optional av, full or abbreviated month (des, sept.), nr with or without a period.',
+    ],
+    [
+      'res. 16 juni 2023 nr. 898',
+      'A royal resolution (res., kgl.res., kongelig resolusjon) cites the regulation it made: forskrift/2023-06-16-898.',
+    ],
     ['§ 12 a', 'Section with a letter suffix.'],
-    ['§ 2-1 annet ledd bokstav b', 'Paragraph and list item within a section.'],
+    [
+      '§ 2-1 annet ledd bokstav b',
+      'Paragraph and list item within a section, also printed § 2-1, annet ledd, bokstav b).',
+    ],
     [
       '§ 15-7 annet ledd første punktum',
       'Sentence subdivision (setning, punktum, or ordinal/numeric pkt.); returns the enclosing part unless explicitly marked in source.',
@@ -162,7 +173,8 @@ export const listReference = tool('norlaw_list_reference', {
                 .all()
             : db
                 .prepare<{ key: string; description: string }>(
-                  `SELECT json_extract(a.value,'$.code') AS key,coalesce(max(json_extract(a.value,'$.name')),json_extract(a.value,'$.code')) AS description FROM active_documents d,json_each(d.metadata,'$.legalAreas') a GROUP BY key ORDER BY key`,
+                  // Group by position: GROUP BY key would bind json_each's array-index column, not the alias.
+                  `SELECT json_extract(a.value,'$.code') AS key,coalesce(max(json_extract(a.value,'$.name')),json_extract(a.value,'$.code')) AS description FROM active_documents d,json_each(d.metadata,'$.legalAreas') a GROUP BY 1 ORDER BY 1`,
                 )
                 .all()
                 .map((v) => ({

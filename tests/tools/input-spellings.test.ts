@@ -514,3 +514,57 @@ it('resolves space-separated ISO date citations and rejects invalid calendar dat
     ],
   });
 });
+
+it('resolves dated citations as Lovdata prints them and rejects comma-joined parts as section filters', async () => {
+  const citations = [
+    'lov av 15. jan. 2020 nr 1 § 1, andre ledd',
+    'Lov 15 jan 2020 nr1 § 1 (2)',
+    'res. 10 feb 2021 nr. 3',
+    'Kgl.res. av 10. februar 2021 nr.3',
+    'Lov om prøvearkiv § 1, andre ledd',
+    'lov 31. sep. 2023 nr. 1',
+    'lov 15. januar 2020 nr1x',
+  ];
+  const secondParagraph = { label: '§1', tail: [{ kind: 'ledd', value: 2 }] };
+  const subdivision = {
+    outcome: 'found',
+    document: { refId: act },
+    provision: secondParagraph,
+    availability: 'found',
+  };
+  expect(success(await runToolContract(lookupCitation, { citations }))).toMatchObject({
+    results: [
+      subdivision,
+      subdivision,
+      { outcome: 'found', document: { refId: regulation } },
+      { outcome: 'found', document: { refId: regulation } },
+      subdivision,
+      { outcome: 'not_found', match: 'unparsed' },
+      { outcome: 'not_found', match: 'unparsed' },
+    ],
+  });
+  // A trailing comma after a whole section reads as that section, not as an unmatched label.
+  expect(parseSectionFilter('§ 14-9,')).toEqual(['§14-9', '14-9']);
+  for (const tool of [findRegulations, listAmendments] as const) {
+    expect(success(await runToolContract(tool, { document: act, section: '§ 1,' }))).toEqual(
+      success(await runToolContract(tool, { document: act, section: '§ 1' })),
+    );
+  }
+  for (const section of ['§ 1, andre ledd', '§ 1 (2) a)']) {
+    failure(
+      await runToolContract(findRegulations, { document: act, section }),
+      'invalid_section_filter',
+      '§ 4',
+    );
+    failure(
+      await runToolContract(listAmendments, { document: act, section }),
+      'invalid_section_filter',
+      '§ 4',
+    );
+    failure(
+      await runToolContract(searchText, { cites: { document: act, section } }),
+      'invalid_section_filter',
+      '§ 4',
+    );
+  }
+});
