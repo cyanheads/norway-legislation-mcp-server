@@ -43,7 +43,7 @@ const basis = (links: string) => `<dd class="basedOn">${links}</dd>`;
 const changes = (target: string, journal: string) =>
   `<dd class="changesToDocuments">${link(target, 'endret lov')}</dd><dd class="journalNumber">${journal}</dd>`;
 const change = (path: string) =>
-  `<div class="document-change" data-change-part="${path.replace('§', '%C2%A7')}"><p>Endring.</p></div>`;
+  `<div class="document-change" data-change-part="${path.replaceAll('§', '%C2%A7')}"><p>Endring.</p></div>`;
 
 /** Act sections: § 14-9 (two ledd) and § 14-10 in chapter 14, § 15-7 in chapter 15. */
 const amlBody = `<section data-name="kap14"><h2>Kapittel 14. Ansettelse</h2>
@@ -100,7 +100,7 @@ const records: {
     ref,
     base: 'SF',
     title: `Forskrift ${ref}`,
-    headers: basis(link(target.replace('§', '%C2%A7'), target)),
+    headers: basis(link(target.replaceAll('§', '%C2%A7'), target)),
     body: '<p>Forskriftstekst.</p>',
   })),
   ...(
