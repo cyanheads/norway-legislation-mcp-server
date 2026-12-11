@@ -7,9 +7,22 @@ import type { Commencement, DocumentStatus } from './document.js';
 import { isoDate } from './identity.js';
 
 /** Norwegian month names in calendar order. */
-export const months =
+const months =
   'januar februar mars april mai juni juli august september oktober november desember'.split(' ');
-const datePattern = `\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.?\\s+(?:${months.join('|')}|jan|feb|apr|aug|sep|sept|okt|nov|des)\\.?\\s+\\d{4}`;
+/** Every month spelling Lovdata prints in dated citations: the full names, then its abbreviations. */
+const monthTokens = new Map<string, number>([
+  ...months.map((name, index) => [name, index + 1] as const),
+  ['jan', 1],
+  ['feb', 2],
+  ['apr', 4],
+  ['aug', 8],
+  ['sep', 9],
+  ['sept', 9],
+  ['okt', 10],
+  ['nov', 11],
+  ['des', 12],
+]);
+const datePattern = `\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.?\\s+(?:${[...monthTokens.keys()].join('|')})\\.?\\s+\\d{4}`;
 /** Global patterns are safe to share: `matchAll` clones and `replace` resets `lastIndex`. */
 const dateMatches = new RegExp(`(?<![\\d-])(?:${datePattern})(?![\\d-])`, 'giu');
 const dateTokens = new RegExp(datePattern, 'giu');
@@ -23,21 +36,22 @@ const flags = {
   not_in_force: /\b(?:ikke|ikkje)\s+i\s+kraft\b/iu,
 };
 
+/** Calendar month (1–12) of one printed month token by exact match: any case, optional trailing period. */
+export function monthNumber(token: string): number | undefined {
+  const name = token.toLowerCase();
+  return monthTokens.get(name.endsWith('.') ? name.slice(0, -1) : name);
+}
+
 /** Finds the first supported, valid calendar date in a source string. */
 export function extractDate(raw: string): string | undefined {
   for (const [value] of raw.matchAll(dateMatches)) {
     const iso = isoDate(value);
     if (iso) return iso;
     const [, day, name, year] = /^(\d{1,2})\.?\s+(\p{L}+)\.?\s+(\d{4})$/iu.exec(value) ?? [];
-    if (!day || !name || !year) continue;
-    const prefix = name.toLowerCase();
-    const month = months.findIndex((candidate) => candidate.startsWith(prefix));
-    if (month !== -1) {
-      const result = isoDate(
-        `${year}-${String(month + 1).padStart(2, '0')}-${day.padStart(2, '0')}`,
-      );
-      if (result) return result;
-    }
+    const month = name && monthNumber(name);
+    if (!day || !month || !year) continue;
+    const result = isoDate(`${year}-${String(month).padStart(2, '0')}-${day.padStart(2, '0')}`);
+    if (result) return result;
   }
   return undefined;
 }

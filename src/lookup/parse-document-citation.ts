@@ -1,6 +1,6 @@
 /** @fileoverview Decode source citations without making network requests. @module lookup/parse-document-citation */
 
-import { months } from '../domain/commencement.js';
+import { monthNumber } from '../domain/commencement.js';
 import {
   type DocumentBase,
   type DocumentEdition,
@@ -64,6 +64,12 @@ const markersWithArticle = new RegExp(
   'iuy',
 );
 const inlineArticle = new RegExp(`^${incorporatedArticleAddress.source}`, 'iu');
+/**
+ * A royal resolution (res., kgl.res., kongelig resolusjon) is cited by the regulation it made.
+ * A comma ends the citation only where the part follows (`nr. 62, § 14-9`), never inside a list.
+ */
+const datedCitation =
+  /^(lov|forskrift|(?:kgl\.?\s*|kongelig\s+)?res(?:olusjon|\.)?)\s+(?:av\s+)?(\d{1,2})\.?\s+(\p{L}+\.?)\s+(\d{4})(?:\s+nr\.?\s*(\d+))?(?:,?\s*$|\s|:)/iu;
 
 /** Parse supported Lovdata source URLs, published IDs, date citations and exact aliases. */
 export function parseDocumentCitation(source: string): Citation {
@@ -134,16 +140,15 @@ export function parseDocumentCitation(source: string): Citation {
   }
   if (/^\d{4}-\d{4}$/.test(text))
     return { type: 'journal', key: text, edition: 'promulgated', ...locator };
-  const long =
-    /^(lov|forskrift)\s+(\d{1,2})\.?\s+([\p{L}]+)\s+(\d{4})(?:\s+nr\.\s*(\d+))?(?:$|\s|:)/iu.exec(
-      text,
-    );
+  const long = datedCitation.exec(text);
   if (long) {
-    const month = months.indexOf(long[3]?.toLowerCase() ?? '') + 1;
+    const month = long[3] && monthNumber(long[3]);
     const remainder = text.slice(long[0].length).trimStart();
-    if (!month || (!long[5] && /^nr\b/i.test(remainder))) return { type: 'invalid' };
+    // A dangling nr (no number, or one run into letters) is a malformed number, never a title tail.
+    if (!month || (!long[5] && /^nr(?!\p{L})/iu.test(remainder))) return { type: 'invalid' };
+    const kind = long[1]?.toLowerCase() === 'lov' ? 'lov' : 'forskrift';
     const key = normalizeRefId(
-      `${long[1]}/${long[4]}-${String(month).padStart(2, '0')}-${long[2]?.padStart(2, '0')}${long[5] ? `-${long[5]}` : ''}`,
+      `${kind}/${long[4]}-${String(month).padStart(2, '0')}-${long[2]?.padStart(2, '0')}${long[5] ? `-${long[5]}` : ''}`,
     );
     return key ? { type: 'ref', key, ...locator } : { type: 'invalid' };
   }

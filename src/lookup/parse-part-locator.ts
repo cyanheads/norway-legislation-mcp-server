@@ -43,7 +43,62 @@ const markedIncorporatedArticle = new RegExp(
   'iu',
 );
 const labelPattern =
-  /^(?:§\s*\d+(?:\s*[a-zæøå](?![\p{L}\p{N}]))?(?:\s*[-–]\s*\d+(?:\s*[a-zæøå](?![\p{L}\p{N}]))?)*|(?:[\p{L}\p{N}]+\/(?:p\d+\/)?)?(?:artikkel\s*|art\.\s*|a)\d+(?:[a-z](?![\p{L}\p{N}]))?|§?\d+[a-zæøå]?(?:[-–]\d+[a-zæøå]?)*)(?=$|[\s_/])/iu;
+  /^(?:§\s*\d+(?:\s*[a-zæøå](?![\p{L}\p{N}]))?(?:\s*[-–]\s*\d+(?:\s*[a-zæøå](?![\p{L}\p{N}]))?)*|(?:[\p{L}\p{N}]+\/(?:p\d+\/)?)?(?:artikkel\s*|art\.\s*|a)\d+(?:[a-z](?![\p{L}\p{N}]))?|§?\d+[a-zæøå]?(?:[-–]\d+[a-zæøå]?)*)(?=$|[\s,_/])/iu;
+/** Printed ledd number with an optional list letter: `(2)`, `(2) a`, `(2) a)`. */
+const printedStep = /^\((\d+)\)(?:\s+([a-zæøå])\)?(?=$|[\s,]))?(?=$|[\s,])/iu;
+const slashStep = /^\/(?:(bokstav)\/([a-zæøå])|(ledd|setning|nr|nummer)\/(\d+))(?=$|[\s_/])/iu;
+const wordStep =
+  /^(nr\.?\s*(\d+)|bokstav\s+([a-zæøå])\)?|([\p{L}]+|\d+\.?)\s+(ledd|setning|punktum|pkt\.?)|_(l|n|b|s)(\d+|[a-zæøå]))(?=$|[\s,_/])/iu;
+
+/** Read the subdivision step at the start of `rest`; a printed `(2) a` yields its ledd and letter. */
+function readStep(rest: string): { steps: PartStep[]; length: number } | undefined {
+  const printed = printedStep.exec(rest);
+  if (printed) {
+    const value = Number(printed[1]);
+    if (!Number.isSafeInteger(value) || value < 1) return undefined;
+    const letter = printed[2]?.toLowerCase();
+    return {
+      steps: [
+        { kind: 'ledd', value },
+        ...(letter ? [{ kind: 'bokstav' as const, value: letter }] : []),
+      ],
+      length: printed[0].length,
+    };
+  }
+  const slash = slashStep.exec(rest);
+  if (slash) {
+    const length = slash[0].length;
+    if (slash[1] && slash[2]) {
+      return { steps: [{ kind: 'bokstav', value: slash[2].toLowerCase() }], length };
+    }
+    const value = Number(slash[4]);
+    const stepKind = slash[3] ? stepKinds.get(slash[3].toLowerCase()) : undefined;
+    if (!stepKind || !Number.isSafeInteger(value) || value < 1) return undefined;
+    return { steps: [{ kind: stepKind, value }], length };
+  }
+  const step = wordStep.exec(rest);
+  if (!step) return undefined;
+  const length = step[0].length;
+  const [, , number, letter, count, kind, shortKind, shortValue] = step;
+  const short = shortKind?.toLowerCase();
+  if (letter || short === 'b') {
+    const value = (letter ?? shortValue)?.toLowerCase();
+    if (!value || !/^[a-zæøå]$/.test(value)) return undefined;
+    return { steps: [{ kind: 'bokstav', value }], length };
+  }
+  const value = count
+    ? (ordinal.get(count.toLowerCase()) ?? Number.parseInt(count, 10))
+    : Number(number ?? shortValue);
+  if (!Number.isSafeInteger(value) || value < 1) return undefined;
+  const stepKind = kind
+    ? stepKinds.get(kind.toLowerCase())
+    : short === 'l'
+      ? 'ledd'
+      : short === 's'
+        ? 'setning'
+        : 'nr';
+  return stepKind ? { steps: [{ kind: stepKind, value }], length } : undefined;
+}
 
 /** Convert an exact section, chapter, article, or source-anchor spelling to a locator. */
 export function parsePartLocator(source: string): PartLocator | undefined {
@@ -64,60 +119,19 @@ export function parsePartLocator(source: string): PartLocator | undefined {
   const match = labelPattern.exec(rest);
   if (!match) return undefined;
   const label = normalizePartLabel(match[0]);
-  rest = rest.slice(match[0].length).trim();
+  rest = rest.slice(match[0].length);
   const tail: PartStep[] = [];
-  while (rest) {
-    const printed = /^\((\d+)\)(?:\s+([a-zæøå])(?=$|\s))?(?=$|\s)/iu.exec(rest);
-    if (printed) {
-      const value = Number(printed[1]);
-      if (!Number.isSafeInteger(value) || value < 1) return undefined;
-      tail.push({ kind: 'ledd', value });
-      if (printed[2]) tail.push({ kind: 'bokstav', value: printed[2].toLowerCase() });
-      rest = rest.slice(printed[0].length).trim();
-      continue;
-    }
-    const slash = /^\/(?:(bokstav)\/([a-zæøå])|(ledd|setning|nr|nummer)\/(\d+))(?=$|[\s_/])/iu.exec(
-      rest,
-    );
-    if (slash) {
-      if (slash[1] && slash[2]) {
-        tail.push({ kind: 'bokstav', value: slash[2].toLowerCase() });
-      } else {
-        const value = Number(slash[4]);
-        const stepKind = slash[3] ? stepKinds.get(slash[3].toLowerCase()) : undefined;
-        if (!stepKind || !Number.isSafeInteger(value) || value < 1) return undefined;
-        tail.push({ kind: stepKind, value });
-      }
-      rest = rest.slice(slash[0].length).trim();
-      continue;
-    }
-    const step =
-      /^(nr\.?\s*(\d+)|bokstav\s+([a-zæøå])|([\p{L}]+|\d+\.?)\s+(ledd|setning|punktum|pkt\.?)|_(l|n|b|s)(\d+|[a-zæøå]))(?=$|[\s_/])/iu.exec(
-        rest,
-      );
-    if (!step) return undefined;
-    const [, , number, letter, count, kind, shortKind, shortValue] = step;
-    const short = shortKind?.toLowerCase();
-    if (letter || short === 'b') {
-      const value = (letter ?? shortValue)?.toLowerCase();
-      if (!value || !/^[a-zæøå]$/.test(value)) return undefined;
-      tail.push({ kind: 'bokstav', value });
-    } else {
-      const value = count
-        ? (ordinal.get(count.toLowerCase()) ?? Number.parseInt(count, 10))
-        : Number(number ?? shortValue);
-      if (!Number.isSafeInteger(value) || value < 1) return undefined;
-      const stepKind = kind
-        ? stepKinds.get(kind.toLowerCase())
-        : short === 'l'
-          ? 'ledd'
-          : short === 's'
-            ? 'setning'
-            : 'nr';
-      if (!stepKind) return undefined;
-      tail.push({ kind: stepKind, value });
-    }
-    rest = rest.slice(step[0].length).trim();
+  for (;;) {
+    // Steps are separated by whitespace and at most one comma (`§ 14-9, annet ledd, bokstav a`).
+    rest = rest.trimStart();
+    const comma = rest.startsWith(',');
+    if (comma) rest = rest.slice(1).trimStart();
+    if (!rest) break;
+    const step = readStep(rest);
+    // A comma before a step of the kind just read joins a list (`nr. 1, nr. 4`), not a deeper part.
+    if (!step || (comma && step.steps[0]?.kind === tail.at(-1)?.kind)) return undefined;
+    tail.push(...step.steps);
+    rest = rest.slice(step.length);
   }
   return { label, ...(chapterPath.length && { chapterPath }), ...(tail.length && { tail }) };
 }
