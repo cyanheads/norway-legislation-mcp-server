@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.2](changelog/0.3.x/0.3.2.md) — 2026-12-11
+
+Dated citations as Lovdata prints them, a section embedded in a document citation applied as the section filter, Markdown escapes for line starts that open a block, and amendment, legal-area and date-range fixes
+
 ## [0.3.1](changelog/0.3.x/0.3.1.md) — 2026-12-05
 
 Expand citation and provision parsing, classify amendment commencement resolutions, narrow provision change notes, and rank content hits ahead of title-only documents

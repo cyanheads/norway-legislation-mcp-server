@@ -1,6 +1,6 @@
 # norway-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 07:45:06
+Generated on: 2026-12-11 10:38:49
 
 ```text
 norway-legislation-mcp-server/
@@ -186,6 +186,11 @@ norway-legislation-mcp-server/
 │   │   └── result.ts
 │   └── index.ts
 ├── tests/
+│   ├── domain/
+│   │   └── render-markdown.test.ts
+│   ├── lookup/
+│   │   ├── citation-forms.test.ts
+│   │   └── citation-parser-timing.test.ts
 │   ├── mirror/
 │   │   ├── archive-fixtures.ts
 │   │   ├── central-archive.test.ts
@@ -197,6 +202,7 @@ norway-legislation-mcp-server/
 │       ├── citation-and-metadata.test.ts
 │       ├── citation-language.test.ts
 │       ├── document-outline.test.ts
+│       ├── embedded-parts.test.ts
 │       ├── input-spellings.test.ts
 │       ├── mirror-contract.test.ts
 │       ├── mirror-fixture.ts
