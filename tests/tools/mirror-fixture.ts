@@ -2,7 +2,7 @@
 
 import { PARSER_VERSION } from '@/domain/document.js';
 import { parseDocument } from '@/domain/parse-document.js';
-import { store } from '@/mirror/store.js';
+import { mirrorDirectory, store } from '@/mirror/store.js';
 import { documentWriter } from '@/mirror/write-document.js';
 
 export const act = 'lov/2020-01-15-1';
@@ -116,6 +116,9 @@ const packages = [
 
 /** Seed a query-ready generation per family, including the real FTS trigger writes. */
 export async function seedMirror() {
+  // A static import can bind the store before a test sets its temporary directory.
+  if (mirrorDirectory !== process.env.NORLAW_MIRROR_DIR)
+    throw new Error('Set the fixture directory before importing the mirror store.');
   const db = await store.raw();
   const write = documentWriter(db);
   db.transaction(() => {
