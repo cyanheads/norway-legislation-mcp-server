@@ -224,6 +224,56 @@ it('matches section signs in full text while preserving operators and invalid ex
     );
 });
 
+it('rejects lists, unreadable labels, missing and ambiguous groups in relationship filters', async () => {
+  for (const tool of [findRegulations, listAmendments] as const) {
+    for (const section of [
+      '§ 14-9 og § 14-10',
+      '§ 14-9 første og annet ledd',
+      '§ 14-9 (2), (3)',
+      '§ 14-9 (2) a, (3)',
+      '§ 14-9 første ledd bokstav a, annet ledd',
+      '§ 10 nr. 1 bokstav a, nr. 2',
+      '§ 14-9 annet ledd første punktum, tredje ledd',
+      '§§ 1 til 3',
+      'unreadable',
+      '§ 2 - 1 2',
+      'old-key',
+      '§1/ledd',
+      'kapittel 99',
+      'kapittel VIII',
+    ]) {
+      failure(
+        await runToolContract(tool, { document: refId, section }),
+        'invalid_section_filter',
+        '§ 4',
+      );
+    }
+  }
+});
+
+it('paginates distinct regulations after filtering direct and delegated authority', async () => {
+  const input = { document: act, section: 'kapittel I', limit: 1 };
+  expect(success(await runToolContract(findRegulations, input))).toMatchObject({
+    total: 2,
+    nextOffset: 1,
+    items: [
+      { document: { refId: 'forskrift/2021-02-01-2' }, paths: [{ type: 'direct', section: '§1' }] },
+    ],
+  });
+  expect(success(await runToolContract(findRegulations, { ...input, offset: 1 }))).toMatchObject({
+    total: 2,
+    items: [
+      {
+        document: { refId: regulation },
+        paths: [
+          { type: 'direct', section: '§1' },
+          { type: 'via_delegation', section: '§1' },
+        ],
+      },
+    ],
+  });
+});
+
 it('resolves both schemeless Lovdata hosts and inline provision codes safely', async () => {
   const citations = [
     'https://lovdata.no/lov/2026-01-15-2/§2-1',

@@ -18,6 +18,7 @@ import {
   dateRange,
   effectiveScope,
   ministryFilter,
+  normalizeDateBounds,
   optionalText,
   page,
   pageFields,
@@ -167,6 +168,7 @@ export const searchDocuments = tool('norlaw_search_documents', {
           );
         }
       }
+      normalizeDateBounds(i, ctx.log);
       if (i.promulgation?.from) where(p, 'd.promulgation_date>=?', i.promulgation.from);
       if (i.promulgation?.to) where(p, 'd.promulgation_date<=?', i.promulgation.to);
       if (i.inForce?.from || i.inForce?.to)

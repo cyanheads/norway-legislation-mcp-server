@@ -12,6 +12,7 @@ import {
   linkOf,
   type Node,
   safeUrl,
+  sourceText,
 } from './source-html.js';
 
 const tableTags = /^(?:table|caption|colgroup|col|thead|tbody|tfoot|tr|th|td)$/u;
@@ -28,14 +29,18 @@ function escapeHtml(value: string): string {
 }
 
 /**
- * Escapes inline syntax everywhere, then whatever would open a CommonMark block at the start of a
+ * Escape CommonMark character references alongside inline syntax so text already decoded by
+ * parse5 survives a second parse. Then escape whatever would open a block at the start of a
  * line, after any indentation: the delimiter of a list number (`1\.`, `1\)`), a leading `#`, `-`,
  * `+`, `=` or `~`, and a `.` before whitespace. Escaping the start of every text node covers each
  * line start the renderer emits from source text: block starts, hard breaks and list items.
  */
 function escapeMarkdown(value: string): string {
   return value
-    .replace(/[\\`*_[\]<>]/gu, '\\$&')
+    .replace(
+      /[\\`*_[\]<>]|&(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#[xX][A-Fa-f0-9]{1,6});/gu,
+      '\\$&',
+    )
     .replace(/^([ \t]*)(?:(\d{1,9})([.)])(?=[ \t]|$)|([#+=~-]|\.(?=\s)))/gmu, '$1$2\\$3$4');
 }
 
@@ -119,13 +124,11 @@ export function markdownRenderer(documentUrl: string): (nodes: Node[]) => string
   function renderNode(node: Node): string {
     if ('value' in node) return escapeMarkdown(node.value.replace(/[\t\n\r\f ]+/gu, ' '));
     if (!('tagName' in node) || excluded(node)) return '';
-    if (hasClass(node, 'latexBlock') || hasClass(node, 'latexInline')) {
-      const formula = node.childNodes
-        .map((child) => ('value' in child ? child.value : ''))
-        .join('')
-        .trim()
-        .replace(/^\$\$([\s\S]*?)\$\$$|^\\\(([\s\S]*?)\\\)$/u, '$1$2');
-      return hasClass(node, 'latexBlock') ? `\n\n$$\n${formula}\n$$\n\n` : `\\(${formula}\\)`;
+    const blockFormula = hasClass(node, 'latexBlock');
+    if (blockFormula || hasClass(node, 'latexInline')) {
+      // Lovdata uses both delimiter pairs in either layout.
+      const formula = escapeMarkdown(sourceText(node));
+      return blockFormula ? `\n\n${formula}\n\n` : formula;
     }
     if (node.tagName === 'table') return `\n\n${table(node)}\n\n`;
     const content = node.childNodes.map(render).join('');

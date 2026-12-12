@@ -66,6 +66,16 @@ beforeAll(async () => {
         '',
       ],
       [
+        'lov/2020-01-01-42',
+        'NL',
+        'Lov om beregning',
+        section(
+          '2-6',
+          '<article class="legalP"><span class="latexInline">\\(f=\\frac{100\\%}{A}\\)</span> &amp;Delta;</article>',
+        ),
+        '',
+      ],
+      [
         'lov/1915-08-13-5',
         'NL',
         'Domstolloven',
@@ -176,6 +186,22 @@ async function list(args: z.input<typeof listAmendments.input>) {
   expect(JSON.parse(content.text)).toEqual(response.structuredContent);
   return listAmendments.output.parse(response.structuredContent);
 }
+
+it('returns literal formulas and references from stored provisions on both surfaces', async () => {
+  const result = await runToolContract(getProvision, {
+    document: 'lov/2020-01-01-42',
+    provisions: ['§ 2-6 første ledd'],
+  });
+  expect(result.isError).not.toBe(true);
+  const [block] = result.content;
+  if (block?.type !== 'text') throw new Error('Expected provision text');
+  expect(JSON.parse(block.text)).toEqual(result.structuredContent);
+  expect(result.structuredContent).toMatchObject({
+    provisions: [
+      { outcome: 'found', part: { markdown: '\\\\(f=\\\\frac{100\\\\%}{A}\\\\) \\&Delta;' } },
+    ],
+  });
+});
 
 it('keeps the direct July amendment and excludes its commencement citation from amendment rows', async () => {
   const result = await list({ document: act, section: '§ 14-9' });
@@ -701,7 +727,7 @@ it('classifies announcement-header-only commencement resolutions while keeping a
   }
   expect(byId.get('lov/2010-01-01-1')?.kind).toBe('amendment');
   expect(byId.get('lov/2010-01-01-1')?.title).toBeUndefined();
-  expect(PARSER_VERSION).toBe(9);
+  expect(PARSER_VERSION).toBe(10);
   expect(listAmendments.output.shape.items.element.shape.kind.description).toMatch(/commencement/i);
 });
 
@@ -795,7 +821,12 @@ it('keeps undated amendment rows under a date range with neither bound (#46)', a
   expect(
     listAmendments.output.parse(omitted.structuredContent).items[1]?.promulgationDate,
   ).toBeUndefined();
-  for (const ranges of [{ promulgation: {} }, { inForce: {} }, { promulgation: {}, inForce: {} }]) {
+  for (const ranges of [
+    { promulgation: {} },
+    { inForce: {} },
+    { promulgation: {}, inForce: {} },
+    { promulgation: { from: '  ', to: '' }, inForce: { from: '', to: '\n' } },
+  ]) {
     const result = await runToolContract(listAmendments, { document: constitution, ...ranges });
     expect(result.structuredContent, JSON.stringify(ranges)).toEqual(omitted.structuredContent);
     expect(result.content, JSON.stringify(ranges)).toEqual(omitted.content);
@@ -805,6 +836,8 @@ it('keeps undated amendment rows under a date range with neither bound (#46)', a
     { promulgation: { to: '2999-12-31' } },
     { inForce: { from: '1800-01-01' } },
     { inForce: { to: '2999-12-31' } },
+    { inForce: { from: '2003-05-26', to: '' } },
+    { promulgation: { from: ' ', to: '2003-06-27' } },
   ]) {
     expect(await list({ document: constitution, ...ranges }), JSON.stringify(ranges)).toMatchObject(
       { total: 1, items: [{ amendingRefId: dated }] },

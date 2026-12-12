@@ -83,10 +83,14 @@ export function withinPath(path: number[], parent: number[]): boolean {
 }
 
 /** Load ordered part descriptions, leaving the potentially large text in SQLite until selected. */
-export function documentParts(db: SqliteHandle, doc: DocumentRow): Part[] {
+export function documentParts(
+  db: SqliteHandle,
+  doc: DocumentRow,
+  scope: 'all' | 'labelled' = 'all',
+): Part[] {
   return db
     .prepare<PartRow>(
-      'SELECT id, parent_id, data, size_bytes FROM parts WHERE doc_id = ? ORDER BY position',
+      `SELECT id, parent_id, data, size_bytes FROM parts WHERE doc_id = ?${scope === 'labelled' ? ' AND label_key IS NOT NULL' : ''} ORDER BY position`,
     )
     .all(doc.id)
     .map((row) => {

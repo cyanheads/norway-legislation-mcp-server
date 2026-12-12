@@ -9,6 +9,11 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const directory = await mkdtemp(join(tmpdir(), 'norlaw-tool-contract-'));
+const { countBlank } = vi.hoisted(() => ({ countBlank: vi.fn() }));
+vi.mock(import('@cyanheads/mcp-ts-core/utils'), async (original) => ({
+  ...(await original()),
+  createCounter: () => ({ add: countBlank }),
+}));
 vi.stubEnv('NORLAW_MIRROR_DIR', directory);
 const [
   { store },
@@ -391,9 +396,18 @@ describe('with active source packages', () => {
     });
   });
 
-  it('parses a date range with neither bound as absent and keeps every other validation outcome (#46)', async () => {
+  it('preserves the ISO schema and rejects malformed, reversed and unknown date bounds', async () => {
     const { dateRange } = await import('@/search/filters.js');
     const field = z.strictObject({ range: dateRange.optional() });
+    const iso = z
+      .strictObject({
+        from: z.iso.date().optional().describe('Inclusive first date.'),
+        to: z.iso.date().optional().describe('Inclusive last date.'),
+      })
+      .optional();
+    for (const io of ['input', 'output'] as const) {
+      expect(z.toJSONSchema(dateRange, { io })).toEqual(z.toJSONSchema(iso, { io }));
+    }
     for (const [range, expected] of [
       [undefined, undefined],
       [{}, undefined],
@@ -409,8 +423,8 @@ describe('with active source packages', () => {
       expect(parsed.data?.range, JSON.stringify(range)).toEqual(expected);
     }
     for (const [range, code] of [
-      [{ from: '' }, 'invalid_format'],
-      [{ to: '' }, 'invalid_format'],
+      [{ from: '2023-02-29' }, 'invalid_format'],
+      [{ to: ' 2024-02-29' }, 'invalid_format'],
       [{ from: null }, 'invalid_type'],
       [{ from: '2021-01-01', to: '2020-01-01' }, 'custom'],
       [{ since: '2020-01-01' }, 'unrecognized_keys'],
@@ -431,6 +445,7 @@ describe('with active source packages', () => {
       { promulgation: {} },
       { inForce: {} },
       { promulgation: {}, inForce: {} },
+      { promulgation: { from: '', to: '  ' }, inForce: { from: '\t', to: '\u00a0' } },
     ]) {
       const result = await runToolContract(searchDocuments, ranges);
       expect(success(result), JSON.stringify(ranges)).toEqual(expected);
@@ -439,10 +454,51 @@ describe('with active source packages', () => {
     expect(
       success(await runToolContract(searchDocuments, { promulgation: { from: '1800-01-01' } })),
     ).toMatchObject({ total: 0, items: [], filters: { promulgation: { from: '1800-01-01' } } });
+  });
+
+  it('retains the nonblank bound in the query and the filter echo', async () => {
+    for (const [field, range, expected, total] of [
+      ['inForce', { from: '', to: '2024-05-01' }, { to: '2024-05-01' }, 3],
+      ['inForce', { from: '2024-05-02', to: ' ' }, { from: '2024-05-02' }, 0],
+      ['promulgation', { from: '  ', to: '2999-01-01' }, { to: '2999-01-01' }, 0],
+      ['promulgation', { from: '1800-01-01', to: '' }, { from: '1800-01-01' }, 0],
+    ] as const) {
+      const result = success(
+        await runToolContract(searchDocuments, { [field]: range, limit: 501, offset: 4 }),
+      );
+      expect(result).toMatchObject({ total, items: [], limit: 500, offset: 4 });
+      expect(searchDocuments.output.parse(result).filters[field]).toStrictEqual(expected);
+    }
+  });
+
+  it('counts and logs only accepted blanks, once even after a repair', async () => {
+    const debug = vi.fn();
+    const observed: typeof searchDocuments = {
+      ...searchDocuments,
+      handler(input, ctx) {
+        return searchDocuments.handler(input, { ...ctx, log: { ...ctx.log, debug } });
+      },
+    };
+    countBlank.mockClear();
     invalid(
-      await runToolContract(searchDocuments, { promulgation: { from: '' } }),
-      'promulgation.from',
+      await runToolContract(observed, { inForce: { from: '', to: '2023-02-29' } }),
+      'inForce.to',
     );
+    success(
+      await runToolContract(observed, {
+        inForce: { from: '\t', to: '2024-05-01' },
+        promulgation: { from: null, to: ' ' },
+      }),
+    );
+    expect(countBlank.mock.calls).toEqual([
+      [1, { field: 'promulgation', bound: 'to' }],
+      [1, { field: 'inForce', bound: 'from' }],
+    ]);
+    expect(debug.mock.calls).toEqual([
+      [expect.any(String), { field: 'promulgation', bound: 'to' }],
+      [expect.any(String), { field: 'inForce', bound: 'from' }],
+    ]);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('2024-05-01');
   });
 
   it('pages global FTS hits and reads a matching source selector', async () => {

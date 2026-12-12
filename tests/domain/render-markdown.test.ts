@@ -6,6 +6,7 @@
 import { type DefaultTreeAdapterTypes, parseFragment } from 'parse5';
 import { describe, expect, it } from 'vitest';
 import { markdownRenderer } from '@/domain/render-markdown.js';
+import { sourceText } from '@/domain/source-html.js';
 
 const documentUrl = 'https://lovdata.no/dokument/NL/lov/1999-05-21-30';
 const render = (html: string) => markdownRenderer(documentUrl)(parseFragment(html).childNodes);
@@ -20,6 +21,21 @@ function altText(alt: string): DefaultTreeAdapterTypes.ChildNode[] {
 }
 
 describe('inline and existing line-start escapes', () => {
+  it('decodes HTML once and keeps ordinary ampersands and incomplete references', () => {
+    expect(render('<p>&Delta; &#183; &#xB7; AT&amp;T A &amp; B &amp;Delta &amp;#x;</p>')).toBe(
+      'Δ · · AT&T A & B &Delta &#x;',
+    );
+    expect(render('<table><tr><td>&amp;#183;</td></tr></table>')).toBe(
+      '<table><tbody><tr><td>&amp;#183;</td></tr></tbody></table>',
+    );
+  });
+
+  it('keeps plain search text independent of Markdown escapes', () => {
+    const html =
+      '<p><span class="latexInline">\\(f=\\frac{100\\%}{A}\\)</span> &amp;Delta;r<sub>FI,opp</sub></p>';
+    expect(sourceText(parseFragment(html))).toBe('\\(f=\\frac{100\\%}{A}\\) &Delta;rFI,opp');
+  });
+
   it.each([
     [
       'inline syntax characters anywhere in a text node',
@@ -34,6 +50,36 @@ describe('inline and existing line-start escapes', () => {
     ['a horizontal rule', '<p>Før</p><hr><p>Etter</p>', 'Før\n\n---\n\nEtter'],
   ])('keeps %s', (_label, html, markdown) => {
     expect(render(html)).toBe(markdown);
+  });
+});
+
+describe('literal formulas and entity references', () => {
+  it.each([
+    [
+      '<span class="latexInline">\\(f=\\frac{100\\%}{A}\\)</span>',
+      '\\\\(f=\\\\frac{100\\\\%}{A}\\\\)',
+    ],
+    [
+      'Før<div class="latexBlock">$$a\\\\b*x*y_z$$</div>Etter',
+      'Før\n\n$$a\\\\\\\\b\\*x\\*y\\_z$$\n\nEtter',
+    ],
+    ['Før<div class="latexBlock">\\(x\\)</div>Etter', 'Før\n\n\\\\(x\\\\)\n\nEtter'],
+    ['Før <span class="latexInline">$$x$$</span> etter', 'Før $$x$$ etter'],
+    ['<span class="latexInline">x<sub>i</sub>&amp;Delta;</span>', 'xi\\&Delta;'],
+    [
+      '<p>&amp;Delta;r<sub>FI,opp</sub> &amp;#183;&amp;#1118; &amp;#xB7; &amp;#Xb7;</p>',
+      '\\&Delta;r<sub>FI,opp</sub> \\&#183;\\&#1118; \\&#xB7; \\&#Xb7;',
+    ],
+    [
+      '<p>&amp;#1234567; &amp;#12345678; &amp;#x123456; &amp;#x1234567;</p>',
+      '\\&#1234567; &#12345678; \\&#x123456; &#x1234567;',
+    ],
+    [
+      '<table><tr><th>Verdi</th></tr><tr><td>&amp;Delta;</td></tr></table>',
+      '| Verdi |\n| --- |\n| \\&Delta; |',
+    ],
+  ])('escapes %s once for CommonMark', (html, expected) => {
+    expect(render(html)).toBe(expected);
   });
 });
 
@@ -172,6 +218,14 @@ describe('linear-time escaping', { timeout: 0 }, () => {
       () => '1x',
     ],
     ['a digit run', (n) => '1'.repeat(n), altText, (t) => t],
+    ['an unclosed entity', (n) => `&${'a'.repeat(n - 1)}`, altText, (t) => t],
+    ['overlapping entity prefixes', (n) => fill('&&#xA', n), altText, (t) => t],
+    [
+      'adjacent entity references',
+      (n) => fill('&#1234567;', n),
+      altText,
+      (t) => t.replaceAll('&', '\\&'),
+    ],
     [
       'a marker at every line start',
       (n) => fill('\n12. ', n),

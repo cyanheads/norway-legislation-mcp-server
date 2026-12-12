@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** @fileoverview MCP entry point for Norway's legislation mirror. @module index */
 import { createApp } from '@cyanheads/mcp-ts-core';
+import { getServerConfig } from './config/server-config.js';
 import { findRegulations } from './mcp-server/tools/definitions/find-regulations.tool.js';
 import { getDocument } from './mcp-server/tools/definitions/get-document.tool.js';
 import { getProvision } from './mcp-server/tools/definitions/get-provision.tool.js';
@@ -30,6 +31,7 @@ await createApp({
   ],
   instructions: `Resolve Norwegian citations with norlaw_lookup_citation, then use the returned record ID and locator to read the published text. Consolidated law and gazette announcements have distinct editions and commencement evidence. Check norlaw_list_reference with topic freshness while the local mirror builds. ${attribution.credit}. Source: ${attribution.source}. Licence: ${attribution.license}. ${attribution.modifications}`,
   setup() {
+    getServerConfig();
     startMirror();
   },
   teardown() {

@@ -37,6 +37,12 @@
       "title": "Mirror directory",
       "description": "Absolute path to a writable local directory for the legislation mirror. Leave blank to use the operating system cache directory.",
       "default": ""
+    },
+    "norlaw_accept_blank_date_bounds": {
+      "type": "boolean",
+      "title": "Accept blank date bounds",
+      "description": "Treat blank from and to dates as omitted in document searches and amendment lists.",
+      "default": true
     }
   },
   "mcpServers": {
@@ -45,7 +51,8 @@
       "args": ["-y", "@cyanheads/norway-legislation-mcp-server"],
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
-        "NORLAW_MIRROR_DIR": "${user_config.norlaw_mirror_dir}"
+        "NORLAW_MIRROR_DIR": "${user_config.norlaw_mirror_dir}",
+        "NORLAW_ACCEPT_BLANK_DATE_BOUNDS": "${user_config.norlaw_accept_blank_date_bounds}"
       }
     }
   }

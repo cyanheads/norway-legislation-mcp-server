@@ -20,7 +20,8 @@
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
         "NODE_ENV": "production",
-        "NORLAW_MIRROR_DIR": "${user_config.norlaw_mirror_dir}"
+        "NORLAW_MIRROR_DIR": "${user_config.norlaw_mirror_dir}",
+        "NORLAW_ACCEPT_BLANK_DATE_BOUNDS": "${user_config.norlaw_accept_blank_date_bounds}"
       }
     }
   },
@@ -36,6 +37,13 @@
       "description": "Absolute path to a writable local directory for the legislation mirror. Leave blank to use the operating system cache directory.",
       "required": false,
       "default": ""
+    },
+    "norlaw_accept_blank_date_bounds": {
+      "type": "boolean",
+      "title": "Accept blank date bounds",
+      "description": "Treat blank from and to dates as omitted in document searches and amendment lists.",
+      "required": false,
+      "default": true
     }
   }
 }

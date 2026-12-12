@@ -11,7 +11,7 @@ import {
   statusBasisSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
-import { parseSectionFilter, sectionFilter } from '../../../lookup/parse-section-filter.js';
+import { parseRelationshipSection, sectionFilter } from '../../../lookup/parse-section-filter.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
@@ -69,10 +69,10 @@ export const findRegulations = tool('norlaw_find_regulations', {
       .trim()
       .min(1)
       .describe(
-        'Citation, title or exact record ID of an Act or another consolidated authority. A whole section in the citation, such as forurensningsloven § 9, filters like section, and a subdivision filters on its whole section. A chapter, element anchor or unreadable part is not applied. A notice reports any part not applied exactly; section takes precedence.',
+        'Citation, title or exact record ID of an Act or another consolidated authority. A cited section, subdivision or unique element ID within a provision filters on the whole provision. Groups and unresolved parts in the citation stay unapplied. A notice reports any part dropped or overridden by section.',
       ),
     section: optionalText.describe(
-      'Restrict to a section cited by the legal-basis edge, such as § 4.',
+      'Match one whole section cited by the legal basis, such as § 4, or one group such as kapittel 14. A group matches its own label and descendant provisions in the selected outline. Historical membership may differ.',
     ),
     kinds: z.array(kindSchema).min(1).optional().describe('Regulation kinds to return.'),
     includeLocal: z
@@ -113,8 +113,8 @@ export const findRegulations = tool('norlaw_find_regulations', {
     {
       reason: 'invalid_section_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The section filter includes a subdivision.',
-      recovery: 'Pass only the section label, such as § 14-9.',
+      when: 'The section filter names a subdivision, list, unreadable label or missing or ambiguous group.',
+      recovery: 'Pass one whole section, such as § 4 or 14-9.',
       thrownBy: 'service',
     },
     {
@@ -161,10 +161,7 @@ export const findRegulations = tool('norlaw_find_regulations', {
       }
       const act = documentSummary(r.document);
       const ref = r.document.work_key;
-      const filter = sectionFilter(
-        r,
-        i.section === undefined ? undefined : parseSectionFilter(i.section),
-      );
+      const filter = sectionFilter(db, r, parseRelationshipSection(i.section));
       const { sections } = filter;
       const direct = sections
         ? 'e.target_ref_id=? AND e.target_section IN (SELECT value FROM json_each(?))'

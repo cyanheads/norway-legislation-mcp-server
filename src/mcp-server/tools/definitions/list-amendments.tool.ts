@@ -10,12 +10,13 @@ import {
   sourceBuildSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
-import { parseSectionFilter, sectionFilter } from '../../../lookup/parse-section-filter.js';
+import { parseRelationshipSection, sectionFilter } from '../../../lookup/parse-section-filter.js';
 import { sourcePartLocatorSchema } from '../../../lookup/part-schema.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
   dateRange,
+  normalizeDateBounds,
   optionalText,
   page,
   pageFields,
@@ -141,10 +142,10 @@ export const listAmendments = tool('norlaw_list_amendments', {
       .trim()
       .min(1)
       .describe(
-        'Document citation or exact record ID. A whole section in the citation, such as arbeidsmiljøloven § 14-9, filters like section, and a subdivision filters on its whole section. A chapter, element anchor or unreadable part is not applied. A notice reports any part not applied exactly; section takes precedence.',
+        'Document citation or exact record ID. A cited section, subdivision or unique element ID within a provision filters on the whole provision. Groups and unresolved parts in the citation stay unapplied. A notice reports any part dropped or overridden by section.',
       ),
     section: optionalText.describe(
-      'Match a whole section such as § 4 or 14-9, or an exact authored part label.',
+      'Match one whole section such as § 4 or 14-9, an exact authored label, or one group such as kapittel 14. A group matches its own label and descendant provisions in the selected outline. Historical membership may differ.',
     ),
     promulgation: dateRange.describe('Promulgation date range.'),
     inForce: dateRange.describe('Effective date range.'),
@@ -171,8 +172,8 @@ export const listAmendments = tool('norlaw_list_amendments', {
     {
       reason: 'invalid_section_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The section filter includes a subdivision.',
-      recovery: 'Pass only the section label, such as § 14-9.',
+      when: 'The section filter names a subdivision, list, unreadable label or missing or ambiguous group.',
+      recovery: 'Pass one whole section, such as § 4 or 14-9.',
       thrownBy: 'service',
     },
     {
@@ -185,13 +186,14 @@ export const listAmendments = tool('norlaw_list_amendments', {
     },
   ],
   handler(i, ctx) {
-    const explicit = i.section === undefined ? undefined : parseSectionFilter(i.section);
+    const sectionInput = parseRelationshipSection(i.section);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness);
       const scope =
         'Gazette announcement headers begin in 2001. Section filtering uses linked notes, explicit targets and announcement-header entries that name a section. Structured part-level targets occur in some recent laws, particularly from 2023 onward.';
       const r = resolveDocument(db, i.document, { crossEdition: true });
       if (!r.found) {
+        normalizeDateBounds(i, ctx.log);
         ctx.enrich.notice(r.notice);
         return {
           ...context,
@@ -201,8 +203,8 @@ export const listAmendments = tool('norlaw_list_amendments', {
           candidates: r.candidates.map(documentSummary),
         };
       }
-      const filter = sectionFilter(r, explicit);
-      if (filter.notice) ctx.enrich.notice(filter.notice);
+      const filter = sectionFilter(db, r, sectionInput);
+      normalizeDateBounds(i, ctx.log);
       const section = filter.sections && JSON.stringify(filter.sections);
       type EvidenceRow = Parameters<typeof sourceBuild>[0] & {
         data: string;
@@ -381,6 +383,12 @@ export const listAmendments = tool('norlaw_list_amendments', {
           sortDate(b).localeCompare(sortDate(a)) || a.amendingRefId.localeCompare(b.amendingRefId),
       );
       const p = page(items.length, i.limit, i.offset, 500);
+      if (filter.notice) {
+        const empty = items.length
+          ? ''
+          : ' Try the document without a section or broaden the amendment filters.';
+        ctx.enrich.notice(`${filter.notice}${empty}`);
+      }
       return {
         ...context,
         ...p,

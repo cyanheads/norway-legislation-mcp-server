@@ -7,7 +7,6 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseDocumentCitation } from '@/lookup/parse-document-citation.js';
-import type { SectionKeys } from '@/lookup/parse-section-filter.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'norlaw-embedded-parts-'));
 vi.stubEnv('NORLAW_MIRROR_DIR', directory);
@@ -21,6 +20,8 @@ const [
   { getProvision },
   { documentWriter },
   { parseDocument },
+  { lookupCitation },
+  { resolveDocument },
 ] = await Promise.all([
   import('@/mirror/store.js'),
   import('./mirror-fixture.js'),
@@ -31,10 +32,14 @@ const [
   import('@/mcp-server/tools/definitions/get-provision.tool.js'),
   import('@/mirror/write-document.js'),
   import('@/domain/parse-document.js'),
+  import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
+  import('@/lookup/resolve-document.js'),
 ]);
 
 const aml = 'lov/2005-06-17-62';
 const gdpr = 'lov/2018-06-15-38';
+const nested = 'lov/2003-06-01-3';
+const moved = 'lov/2024-07-11-8';
 const laws = 'gjeldende-lover.tar.bz2';
 const central = 'gjeldende-sentrale-forskrifter.tar.bz2';
 const gazette = 'lovtidend-avd1-2024.tar.bz2';
@@ -45,17 +50,19 @@ const changes = (target: string, journal: string) =>
 const change = (path: string) =>
   `<div class="document-change" data-change-part="${path.replaceAll('§', '%C2%A7')}"><p>Endring.</p></div>`;
 
+const anchor = 'kapittel-15-paragraf-14';
 /** Act sections: § 14-9 (two ledd) and § 14-10 in chapter 14, § 15-7 in chapter 15. */
-const amlBody = `<section data-name="kap14"><h2>Kapittel 14. Ansettelse</h2>
-  <article class="legalArticle" data-name="§14-9"><h3>§ 14-9. Fast og midlertidig ansettelse</h3>
+const amlBody = `<section data-name="kap14" id="kapittel-15"><h2>Kapittel 14. Ansettelse</h2>
+  <article class="legalArticle" data-name="§14-9" id="${anchor}" data-absoluteaddress="address-only"><h3>§ 14-9. Fast og midlertidig ansettelse</h3>
     <p class="legalP">Arbeidstaker skal ansettes fast, og oppsigelse krever saklig grunn.</p>
-    <p class="legalP">Midlertidig ansettelse kan avtales.</p></article>
-  <article class="legalArticle" data-name="§14-10"><h3>§ 14-10. Fortrinnsrett</h3>
+    <p class="legalP" id="${anchor}-nummer-2">Midlertidig ansettelse kan avtales.<span id="dup"></span><span id="deep-point"></span></p></article>
+  <article class="legalArticle" data-name="§14-10"><h3 id="x*y">§ 14-10. Fortrinnsrett</h3>
     <p class="legalP">Fortrinnsrett ved oppsigelse.</p></article>
   </section>
   <section data-name="kap15"><h2>Kapittel 15. Opphør</h2>
   <article class="legalArticle" data-name="§15-7"><h3>§ 15-7. Vern mot usaklig oppsigelse</h3>
-    <p class="legalP">Arbeidstaker kan ikke sies opp uten saklig grunn.</p></article>
+    <p class="legalP" id="dup">Arbeidstaker kan ikke sies opp uten saklig grunn.</p></article>
+    <div id="no-parent"></div>
   </section>`;
 
 /** Each fixture regulation cites one section of aml or personopplysningsloven, or the whole Act. */
@@ -68,6 +75,45 @@ const records: {
   headers: string;
   body: string;
 }[] = [
+  {
+    filename: laws,
+    member: 'nl/nl-20030601-003.xml',
+    ref: nested,
+    base: 'NL',
+    title: 'Lov om inndeling',
+    headers: '',
+    body: `<section data-name="delII"><section data-name="kap14"><div>
+      <article class="legalArticle" data-name="§5"><article class="changesToParent">Endret ved lov ${link(moved, '11 juli 2024 nr. 8')}.</article></article>
+      <article class="legalArticle" data-name="Odd label" id="odd-id">A.
+        <article class="legalArticle" data-name="§5"><div><p id="inner">Inside.</p></div></article>
+        <article class="legalArticle"><p id="unlabelled">No label.</p></article>
+      </article></div></section></section>
+      <section data-name="kapXIV"><article class="legalArticle" data-name="§14-1">B.</article></section>
+      <section data-name="vedlegg1"><article class="legalArticle" data-name="§88">C.</article></section>
+      <section data-name="kap15">Empty.</section>`,
+  },
+  {
+    filename: gazette,
+    member: 'lti/2024/nl-20240711-008.xml',
+    ref: moved,
+    base: 'LTI',
+    title: 'Lov om flytting',
+    headers: changes(`${nested}/kap14`, '2024-0008'),
+    body: `<div data-move-part="${nested}/§5;;${nested}/§88">Flytting.</div>${change(`${nested}/§14-1`)}${change(`${nested}/§1/ledd`)}${change(`${nested}/§77`)}${change(`${nested}/a6`)}${change(`${nested}/§8aa`)}`,
+  },
+  {
+    filename: central,
+    member: 'sf/sf-20210306-010.xml',
+    ref: 'forskrift/2021-03-06-10',
+    base: 'SF',
+    title: 'Forskrift om inndeling',
+    headers: basis(
+      ['§5', 'kap14', '§14-1', '§88', '§77', 'old-key', 'a6', '§8aa']
+        .map((label) => link(`${nested}/${label}`, label))
+        .join(' '),
+    ),
+    body: '<p>Forskriftstekst.</p>',
+  },
   {
     filename: laws,
     member: 'nl/nl-20050617-062.xml',
@@ -84,7 +130,7 @@ const records: {
     base: 'NL',
     title: 'Lov om behandling av personopplysninger (personopplysningsloven)',
     headers: '<dd class="titleShort">Personopplysningsloven – popplyl</dd>',
-    body: '<article class="legalArticle" data-name="gdpr/a6" id="gdpr-a6"><h2>Artikkel 6</h2><p class="legalP">Lovlig behandling.</p></article>',
+    body: `<section data-name="gdpr"><article class="legalArticle" data-name="gdpr/a6" id="gdpr-a6"><h2>Artikkel 6</h2><p class="legalP" id="${anchor}">Lovlig behandling.</p></article></section>`,
   },
   ...(
     [
@@ -212,7 +258,7 @@ const notices = {
   group: (label: string) =>
     `Not filtered by "${label}" embedded in document: a chapter, part or appendix in document is not applied. List its sections with norlaw_get_document using the returned recordId, part "${label}" and outline compact, then pass one as section.`,
   anchor: (anchor: string) =>
-    `Not filtered by the element anchor "${anchor}" embedded in document: an anchor is not a section label. Pass one whole section as section, such as § 14-9.`,
+    `Not filtered by the element anchor "${anchor}" embedded in document: it does not identify a unique element within a labelled provision in this record. Pass one whole section as section, such as § 14-9.`,
   unparsed: (part: string) =>
     `Not filtered by "${part}" embedded in document: it does not read as one whole section. Pass one whole section as section, such as § 14-9, once per section.`,
   override: (section: string, part: string, label?: string) =>
@@ -220,6 +266,18 @@ const notices = {
 };
 
 describe('characterization: behavior that holds before and after embedded parts apply', () => {
+  it('accepts final punctuation, variant dashes and historical section numbers', async () => {
+    for (const [, tool] of tools) {
+      for (const section of ['§ 14-9.', '§ 14-9,', '§ 14–9', '14-9']) {
+        expect(await call(tool, { document: aml, section })).toMatchObject({ total: 1 });
+      }
+      expect(await call(tool, { document: aml, section: '§ 777' })).toMatchObject({
+        total: 0,
+        items: [],
+      });
+    }
+  });
+
   it('lets an explicit section decide the rows even when document embeds another', async () => {
     for (const [, tool] of tools) {
       const explicit = rows(await call(tool, { document: 'arbeidsmiljøloven', section: '§ 15-7' }));
@@ -277,10 +335,15 @@ describe('characterization: behavior that holds before and after embedded parts 
 
 describe('the shared mapping from an embedded part to a section filter', () => {
   it('maps each part shape once, at its own seam', async () => {
-    const { sectionFilter } = await import('@/lookup/parse-section-filter.js');
+    const { parseRelationshipSection, sectionFilter } = await import(
+      '@/lookup/parse-section-filter.js'
+    );
+    const db = await store.raw();
+    const resolved = resolveDocument(db, aml);
+    if (!resolved.found) throw new Error('Expected the fixture Act.');
     const part = (document: string) => {
       const { provision, unparsedPart } = parseDocumentCitation(document);
-      return { provision, unparsedPart };
+      return { document: resolved.document, provision, unparsedPart };
     };
     const table: [string, string[] | undefined, string | undefined][] = [
       ['arbeidsmiljøloven', undefined, undefined],
@@ -355,12 +418,12 @@ describe('the shared mapping from an embedded part to a section filter', () => {
       ],
     ];
     for (const [document, sections, notice] of table) {
-      expect.soft(sectionFilter(part(document), undefined), document).toEqual({
+      expect.soft(sectionFilter(db, part(document), undefined), document).toEqual({
         ...(sections && { sections }),
         ...(notice && { notice }),
       });
     }
-    const explicit: SectionKeys = ['§15-7', '15-7'];
+    const explicit = ['§15-7', '15-7'];
     const overrides: [string, string | undefined][] = [
       ['arbeidsmiljøloven', undefined],
       ['arbeidsmiljøloven § 15-7', undefined],
@@ -378,15 +441,97 @@ describe('the shared mapping from an embedded part to a section filter', () => {
       ['arbeidsmiljøloven § 15-7 annet ledd', notices.subdivision.replace('"§14-9"', '"§15-7"')],
     ];
     for (const [document, notice] of overrides) {
-      expect.soft(sectionFilter(part(document), explicit), document).toEqual({
-        sections: explicit,
-        ...(notice && { notice }),
-      });
+      expect
+        .soft(sectionFilter(db, part(document), parseRelationshipSection('15-7')), document)
+        .toEqual({
+          sections: explicit,
+          ...(notice && { notice }),
+        });
     }
   });
 });
 
 describe.each(tools)('%s applies a part embedded in document', (_name, tool) => {
+  it('round-trips a citation URL through its exact in-record ID and closest provision', async () => {
+    const result = success(
+      await runToolContract(lookupCitation, {
+        citations: ['arbeidsmiljøloven § 14-9 annet ledd'],
+      }),
+    );
+    const [
+      {
+        provisionCitation: { url },
+      },
+    ] = z
+      .tuple([z.object({ provisionCitation: z.object({ url: z.string() }) })])
+      .parse(result.results);
+    expect(url).toBe(`https://lovdata.no/dokument/NL/${aml}#${anchor}-nummer-2`);
+    const expected = await call(tool, { document: aml, section: '14-9' });
+    expect(await call(tool, { document: `${aml}#${anchor}` })).toEqual(expected);
+    for (const document of [url, `${aml}#deep-point`]) {
+      for (const input of [{ document }, { document, section: '14-9' }]) {
+        const result = await call(tool, input);
+        expect(rows(result)).toEqual(rows(expected));
+        expect(result.notice).toContain('subdivision');
+        expect(result.notice).toContain(document.split('#')[1]);
+      }
+    }
+    const override = await call(tool, { document: url, section: '15-7' });
+    expect(rows(override)).toEqual(rows(await call(tool, { document: aml, section: '15-7' })));
+    expect(override.notice).toContain('§15-7');
+    expect(override.notice).toContain(`${anchor}-nummer-2`);
+    const empty = await call(tool, { document: `${aml}#x*y` });
+    expect(empty.total).toBe(0);
+    expect(empty.notice).toContain('x\\*y');
+    expect(empty.notice).toContain('Try');
+  });
+
+  it('leaves duplicate, foreign, group, unenclosed and non-ID addresses unapplied', async () => {
+    for (const id of ['dup', 'gdpr-a6', 'kapittel-15', 'no-parent', 'address-only', 'deep-Point']) {
+      const reply = await call(tool, { document: `${aml}#${id}` });
+      expect(reply.total).toBe(3);
+      expect(reply.notice).toBe(notices.anchor(id));
+    }
+    expect(await call(tool, { document: `${nested}#inner` })).toMatchObject({
+      total: 1,
+      notice: expect.stringContaining('whole section "§5"'),
+    });
+    expect(await call(tool, { document: `${nested}#unlabelled` })).toMatchObject({
+      notice: notices.anchor('unlabelled'),
+    });
+  });
+
+  it('applies a group even when its embedded section is a member', async () => {
+    for (const document of ['arbeidsmiljøloven § 14-9', `${aml}#${anchor}`]) {
+      const reply = await call(tool, { document, section: 'kapittel 14' });
+      expect(reply.total).toBe(1);
+      expect(reply.notice).toContain('kap14');
+      expect(reply.notice).toContain('embedded');
+    }
+    expect(await call(tool, { document: gdpr, section: 'GDPR' })).toMatchObject({ total: 1 });
+    expect(await call(tool, { document: nested, section: 'kap15' })).toMatchObject({ total: 0 });
+    expect(await call(tool, { document: nested, section: 'Odd label' })).toMatchObject({
+      total: 0,
+    });
+    expect(await call(tool, { document: nested, section: '§77' })).toMatchObject({ total: 1 });
+    expect(await call(tool, { document: nested, section: 'del 2 kapittel 14' })).toMatchObject({
+      total: 1,
+    });
+  });
+
+  it('does not filter on a list returning to an earlier subdivision kind', async () => {
+    const part = '§ 14-9 (2) a, (3)';
+    const document = `arbeidsmiljøloven ${part}`;
+    expect(await call(tool, { document })).toMatchObject({
+      total: 3,
+      notice: notices.unparsed(part),
+    });
+    expect(await call(tool, { document, section: '15-7' })).toMatchObject({
+      total: 1,
+      notice: notices.override('§15-7', part),
+    });
+  });
+
   it('applies a whole section or article from every citation spelling without a notice', async () => {
     const explicit = rows(await call(tool, { document: 'arbeidsmiljøloven', section: '§ 14-9' }));
     expect(explicit.total).toBe(1);
@@ -501,6 +646,123 @@ describe.each(tools)('%s applies a part embedded in document', (_name, tool) => 
     const same = await call(tool, { document: 'arbeidsmiljøloven § 15-7', section: '15-7' });
     expect(rows(same)).toEqual(other);
     expect(same.notice).toBeUndefined();
+  });
+});
+
+describe('relationship evidence', () => {
+  it.each(['§ 1 annet ledd', '§1/ledd/2', '§ 1 (2) a, (3)', 'kap1,kap2'])(
+    'rejects an explicit subdivision or list before resolving the amended document (%s)',
+    async (section) => {
+      const result = await runToolContract(listAmendments, { document: 'ukjentlov', section });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: { data: { reason: 'invalid_section_filter' } },
+      });
+      expect(result.content).toContainEqual({
+        type: 'text',
+        text: expect.stringContaining('§ 4'),
+      });
+    },
+  );
+
+  it.each([
+    ['kapittel 14,', 'kap14'],
+    ['kapittel 14;', 'kap14'],
+    ['del II, kapittel 14', 'kap14'],
+    ['del II kapittel 14,', 'kap14'],
+    ['14 - 1', '14-1'],
+    ['art 6', 'a6'],
+    ['Article 6', 'a6'],
+    ['§ 8 aa', '§8aa'],
+    ['8aa', '§8aa'],
+  ])('keeps the historical spelling %s', async (section, key) => {
+    for (const [, tool] of tools) {
+      const expected = await call(tool, { document: nested, section: key });
+      expect(expected.total).toBe(1);
+      expect(await call(tool, { document: nested, section })).toEqual(expected);
+    }
+  });
+
+  it('accepts published suffix forms with no current evidence and rejects dangling list markers', async () => {
+    for (const [, tool] of tools) {
+      for (const section of ['§1aa', '§ 1 aa', '8iii', '§ 20-7 ca', 'artikkel 1 ab']) {
+        expect(await call(tool, { document: nested, section })).toMatchObject({
+          total: 0,
+          items: [],
+        });
+      }
+      for (const section of ['§ 1 og', '§ 1 til', '§ 1 nr', '§ 1 abc']) {
+        const result = await runToolContract(tool, { document: nested, section });
+        expect(result.structuredContent).toMatchObject({
+          error: { data: { reason: 'invalid_section_filter' } },
+        });
+      }
+    }
+  });
+
+  it('offers a usable authored label for an overridden element ID', async () => {
+    for (const [, tool] of tools) {
+      const document = `${nested}#odd-id`;
+      const result = await call(tool, { document, section: '5' });
+      expect(result.notice).toContain('Pass "Odd label" as section');
+      const recovered = await call(tool, { document, section: 'Odd label' });
+      expect(recovered).toMatchObject({ total: 0 });
+      expect(recovered).toEqual(await call(tool, { document: nested, section: 'Odd label' }));
+    }
+  });
+
+  it('resolves canonical historical keys and keeps unresolved authorities ahead of filters', async () => {
+    for (const [, tool] of tools) {
+      for (const section of ['a6', '§8aa', '14-1']) {
+        expect(await call(tool, { document: nested, section })).toMatchObject({ total: 1 });
+      }
+    }
+    expect(
+      await call(findRegulations, { document: 'ukjentlov', section: '§ 1 annet ledd' }),
+    ).toMatchObject({ total: 0, candidates: [], notice: expect.stringContaining('verify') });
+  });
+
+  it('matches only the selected subtree and the group key, before grouping and paging', async () => {
+    for (const [section, keys] of [
+      ['kapittel 14', ['§5', 'kap14']],
+      ['del 2', ['§5']],
+      ['kapittel XIV', ['§14-1']],
+      ['vedlegg I', ['§88']],
+    ] as const) {
+      const input = { document: nested, section };
+      const found = await call(findRegulations, input);
+      expect(found).toMatchObject({
+        total: 1,
+        items: [{ paths: [...keys].sort().map((section) => ({ section })) }],
+      });
+      const amendments = await call(listAmendments, input);
+      const evidence = [
+        ...(keys[0] === '§5' ? [{ source: 'note', section: '§5' }] : []),
+        ...(section === 'kapittel 14' ? [{ source: 'announcement_header', section: 'kap14' }] : []),
+        section === 'kapittel XIV'
+          ? { source: 'structured_target', section: '§14-1' }
+          : { action: 'move', move: { from: { section: '§5' }, to: { section: '§88' } } },
+      ];
+      expect(amendments).toMatchObject({ total: 1, items: [{ amendingRefId: moved, evidence }] });
+      for (const [, tool] of tools) {
+        expect(
+          success(await runToolContract(tool, { ...input, limit: 501, offset: 2 })),
+        ).toMatchObject({
+          total: 1,
+          items: [],
+          limit: 500,
+          requestedLimit: 501,
+        });
+      }
+    }
+    expect(await call(listAmendments, { document: nested, section: '§1/ledd' })).toMatchObject({
+      total: 1,
+      items: [{ evidence: [{ section: '§1/ledd' }] }],
+    });
+    expect(await call(findRegulations, { document: nested, section: 'old-key' })).toMatchObject({
+      total: 1,
+      items: [{ paths: [{ section: 'old-key' }] }],
+    });
   });
 });
 

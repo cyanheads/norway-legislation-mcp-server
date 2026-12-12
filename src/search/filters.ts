@@ -1,7 +1,9 @@
 /** @fileoverview Shared input filters and stable SQL paging for legislation searches. @module search/filters */
-import { z } from '@cyanheads/mcp-ts-core';
+import { type ContextLogger, z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { SqlValue } from '@cyanheads/mcp-ts-core/mirror';
+import { createCounter } from '@cyanheads/mcp-ts-core/utils';
+import { getServerConfig } from '../config/server-config.js';
 import { normalizeAlias } from '../domain/identity.js';
 import { editionSchema, kindSchema } from '../lookup/document-row.js';
 import type { PackageFamily } from '../mirror/source.js';
@@ -18,21 +20,53 @@ export const optionalText = z.preprocess(
   (value) => (typeof value === 'string' ? value.trim() || undefined : value),
   z.string().optional(),
 );
-/**
- * Inclusive date range. A range with neither bound parses as absent and filters nothing.
- * `overwrite` leaves the emitted JSON Schema unchanged; a `.transform()` cannot be emitted in output mode.
- */
+const dateBound = z
+  .preprocess(
+    (value) =>
+      typeof value === 'string' && !value.trim() && getServerConfig().acceptBlankDateBounds
+        ? undefined
+        : value,
+    z.iso.date().optional(),
+  )
+  .optional();
+
+/** Inclusive ISO dates. Preserve supplied keys until the handler can account for blank bounds. */
 export const dateRange = z
   .strictObject({
-    from: z.iso.date().optional().describe('Inclusive first date.'),
-    to: z.iso.date().optional().describe('Inclusive last date.'),
+    from: dateBound.describe('Inclusive first date.'),
+    to: dateBound.describe('Inclusive last date.'),
   })
   .refine(
     (d) => !d.from || !d.to || d.from <= d.to,
     'The first date must precede or equal the last date.',
   )
   .optional()
-  .overwrite((d) => (d?.from === undefined && d?.to === undefined ? undefined : d));
+  .overwrite((d) => (d && Object.keys(d).length ? d : undefined));
+
+const blankBounds = createCounter(
+  'norlaw.date_bounds.blank',
+  'Blank date bounds treated as absent',
+);
+type DateFilters = Partial<Record<'promulgation' | 'inForce', z.output<typeof dateRange>>>;
+
+/**
+ * Remove blank bounds from the parsed filters and their echo. Validation can run more than
+ * once during argument repair. Only the accepted parse reaches this point.
+ */
+export function normalizeDateBounds(input: DateFilters, log: ContextLogger) {
+  for (const field of ['promulgation', 'inForce'] as const) {
+    const range = input[field];
+    if (!range) continue;
+    for (const bound of ['from', 'to'] as const) {
+      if (!Object.hasOwn(range, bound) || range[bound] !== undefined) continue;
+      blankBounds.add(1, { field, bound });
+      log.debug('Ignoring blank date bound', { field, bound });
+    }
+    const { from, to } = range;
+    input[field] = from || to ? { ...(from && { from }), ...(to && { to }) } : undefined;
+  }
+}
+
 export const paging = {
   limit: z
     .number()
