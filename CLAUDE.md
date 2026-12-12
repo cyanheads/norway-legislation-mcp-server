@@ -104,9 +104,9 @@ export const searchDocuments = tool('norlaw_search_documents', {
 
 Follow `norlaw_get_provision` for per-item outcomes and batch continuation with `deferred`. Follow `norlaw_lookup_citation` for coverage-aware outcomes, including `mirror_not_ready` on an unmatched item when every eligible package is unreadable. `resultContext()` in its default `'partial'` mode answers from the active builds and lists the rest in `coverage.incomplete`. Follow `norlaw_list_reference` for diagnostics before the first import.
 
-### Mirror directory
+### Server settings
 
-There is no `server-config.ts`. `src/mirror/store.ts` resolves `NORLAW_MIRROR_DIR` once, falling back to the platform cache directory, and both the serving process and the worker import it from there. Keep the SQLite database, its WAL, and temporary files on a writable local filesystem. Bun uses its native SQLite driver; Node uses the bundled `better-sqlite3`.
+`src/config/server-config.ts` validates `NORLAW_ACCEPT_BLANK_DATE_BOUNDS` at startup. Set it to `false` to reject blank date bounds. `src/mirror/store.ts` resolves `NORLAW_MIRROR_DIR` once, falling back to the platform cache directory, and both the serving process and the worker import it from there. Keep the SQLite database, its WAL, and temporary files on a writable local filesystem. Bun uses its native SQLite driver; Node uses the bundled `better-sqlite3`.
 
 ### Server identity and instructions
 
@@ -117,7 +117,7 @@ await createApp({
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   tools: [getProvision, getDocument, searchDocuments, searchText, findRegulations, listAmendments, lookupCitation, listReference],
   instructions: `Resolve Norwegian citations with norlaw_lookup_citation, then use the returned record ID and locator to read the published text. … ${attribution.credit}. Source: ${attribution.source}. Licence: ${attribution.license}. ${attribution.modifications}`,
-  setup() { startMirror(); },
+  setup() { getServerConfig(); startMirror(); },
   teardown() { return stopMirror(); },
 });
 ```
@@ -184,6 +184,7 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                              # createApp(): eight tools, instructions, mirror setup/teardown
+  config/server-config.ts               # Input settings validated at startup
   mcp-server/
     tools/definitions/                  # 8 tool definitions (*.tool.ts)
   mirror/
@@ -380,7 +381,7 @@ import { parseDocument } from '@/domain/parse-document.js';
 - [ ] Parser changes that invalidate rows or selectors bump `PARSER_VERSION`
 - [ ] Registered in the `createApp()` `tools` array in `src/index.ts`
 - [ ] Tool tests run through `runToolContract()` from `@cyanheads/mcp-ts-core/testing` against a fixture mirror in a temporary `NORLAW_MIRROR_DIR` (`tests/tools/mirror-fixture.ts`)
-- [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name; `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y @cyanheads/norway-legislation-mcp-server`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable: `NORLAW_MIRROR_DIR` reaches Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
+- [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name; `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y @cyanheads/norway-legislation-mcp-server`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable: `NORLAW_MIRROR_DIR` and `NORLAW_ACCEPT_BLANK_DATE_BOUNDS` reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
 - [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name; `interface.shortDescription` from `package.json` description
 - [ ] `.codex-plugin/mcp.json` updated — server name key is the unscoped repo name; every user-supplied variable is listed in `env_vars`. Never write `"KEY": ""` into `env`
 - [ ] `.claude-plugin/plugin.json` populated — `name`, `version`, `description`, `author`, `repository`, `license`, `keywords` from `package.json`; inline `mcpServers` entry keyed by the unscoped repo name; every user-supplied variable declared under `userConfig` (`default: ""` when optional) and referenced from `env` as `"KEY": "${user_config.<option>}"`, mirroring `manifest.json` `user_config`

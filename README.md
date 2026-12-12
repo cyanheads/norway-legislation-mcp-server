@@ -42,8 +42,8 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 | `norlaw_get_provision` | Read up to 10 provisions from one record, with change notes, footnotes, and future variants |
 | `norlaw_search_documents` | Find documents by title, kind, legal area, ministry, place, date, or EU citation |
 | `norlaw_search_text` | Search titles, headings, and provision text, with ranked excerpts and read locators |
-| `norlaw_find_regulations` | Find regulations citing an Act, another consolidated authority, or one of their sections |
-| `norlaw_list_amendments` | Trace the amending acts for a law, regulation, or section through change notes and gazette evidence |
+| `norlaw_find_regulations` | Find regulations citing a consolidated authority, section, or group of provisions |
+| `norlaw_list_amendments` | Trace amendments to a law, regulation, section, or group through change notes and gazette evidence |
 | `norlaw_list_reference` | Look up document kinds, legal areas, ministries, citation grammar, status rules, coverage, mirror freshness, and attribution |
 
 ## Capability reference
@@ -54,6 +54,7 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 - Each result has an `outcome` (`found`, `not_found`, `ambiguous`, `language_unavailable`, `edition_unavailable`) with `document` and `alternatives`, or `candidates` and a `notice` when unresolved. Found records whose commencement is left to royal or ministry resolution also include a `notice` pointing to `norlaw_search_documents` for the commencement announcement
 - An unmatched citation has `reason: "mirror_not_ready"` when none of its eligible packages has a readable build. Check freshness and retry that citation. A batch with no readable coverage for any processed citation returns a retryable tool error
 - A cited provision is checked against the record. `availability` is `found`, `not_found`, `ambiguous`, or `unparsed`. A verified part includes a build-bound `provisionCitation` for `norlaw_get_provision`. Unverified parts may include `partCandidates`
+- Split lists into separate citations. `§ 14-9, annet ledd, bokstav a)` identifies one part. `§ 14-9 (2) a, (3)` is a list and returns `availability: "unparsed"`
 
 ---
 
@@ -78,6 +79,7 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 
 - `query` matches every word against titles, short titles, and abbreviations. A trailing `*` matches indexed word prefixes, as in `barnehage*`. Filters: `kinds`, `edition`, `status`, `legalArea`, `ministry`, `appliesTo`, `celex`, `promulgation` and `inForce` date ranges, and `amendingActs` (`exclude` by default, `include`, `only`); title queries default to `relevance` (exact aliases, then other laws, then remaining records). Searches without a query default to `date`, newest first. Explicit sorts also include `last_change` and `title`. A title search under `current` reports how many otherwise matching records it excluded
 - Up to 500 results per page (default 25) with offset paging; the response echoes the effective `filters`
+- Here and in `norlaw_list_amendments`, `from` and `to` are inclusive ISO dates. Blank bounds are omitted by default. A range without either bound keeps undated rows and disappears from the search filter echo
 - Defaults to consolidated records with status `current` (`in_force`, `partly_pending`, or `unknown`). Use `in_force` for a strict filter. A search of only `local_regulation` defaults to the promulgated edition, where status defaults to `any` and `current` fails as `incompatible_filters`
 - The `ministry` filter matches any individual issuing ministry. Results list the individual `ministries` alongside the published `ministry` string once the package has refreshed
 
@@ -96,7 +98,9 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 
 - `document` names an Act or another consolidated authority, such as a regulation or delegation decision. Optional filters include `section` (`§ 4` or `4`), `kinds`, an individual `ministry`, `status` (default `current`), and `includeLocal` to add local regulations from Lovtidend department II. Up to 500 per page (default 25), newest first
 - The authority is returned in `act`. Each item lists its `paths` to that authority with source URLs. `direct` is a legal-basis citation. For Acts, `via_delegation` identifies a path through one delegation decision (`delegationRefId`, `delegationRecordId`)
-- An unresolved authority returns `candidates` and a notice. A `law` result kind or `local_regulation` without `includeLocal` fails as `incompatible_filters`. An explicit `section` rejects subdivisions such as `§ 4 annet ledd` with `invalid_section_filter`. A whole section written in `document` (`forurensningsloven § 9`) filters like `section`, and an explicit `section` wins. A subdivision or chapter-qualified section in `document` filters on its whole section with a notice. A chapter, part or appendix, element anchor or unparsed part is not applied: the notice says how to list a chapter's sections, or to pass one whole section as `section`
+- An unresolved authority returns `candidates` and a notice. A `law` result kind or `local_regulation` without `includeLocal` fails as `incompatible_filters`
+- Both this tool and `norlaw_list_amendments` accept a whole section, an authored label, or a group in `section`. For example, `section: "kapittel 14"` matches the chapter itself and provisions beneath it in the selected record. Historical membership can differ. Lists, subdivisions, unreadable labels, and missing or ambiguous groups fail as `invalid_section_filter`
+- In `document`, a cited section (`forurensningsloven § 9`) or a unique Lovdata element ID within a provision selects the whole provision. A notice identifies dropped subdivisions or chapter qualifiers. Embedded groups, unparsed parts, and anchors without a unique enclosing provision stay unapplied. An explicit `section` takes precedence
 
 ---
 
@@ -104,7 +108,7 @@ The [agent skill](skills/norway-legislation-guide/SKILL.md) covers verifying cit
 
 - `document` names a law or regulation; optional `section`, `promulgation` and `inForce` date ranges, `includePending` (default `true`), and `includeWithdrawn` (default `false`). Up to 500 amending instruments per page (default 25), newest first
 - Each item (`amendingRefId`) carries a `kind` (`amendment` or `commencement`), derived `status` (`in_force`, `pending`, `partly_pending`, `withdrawn`, `unknown`), `effectiveDates`, its published `records` with gazette corrections and withdrawals, and `evidence` typed by `source`: `note`, `announcement_header`, or `structured_target`
-- `statusBasis` is `target_commencement`, `amending_record_commencement`, `withdrawal`, or `unavailable`. Use `section` with a bare or marked section label, or write a whole section in `document` (`arbeidsmiljøloven § 14-9`), which applies under the same rules as `norlaw_find_regulations`. Section filtering also matches announcement-header entries that name the section. The row uses commencement evidence for the affected text when available and keeps each amending record's own status in `records`
+- `statusBasis` is `target_commencement`, `amending_record_commencement`, `withdrawal`, or `unavailable`. Use `section` with a bare or marked section label or a group, or write a whole section in `document` (`arbeidsmiljøloven § 14-9`), which applies under the same rules as `norlaw_find_regulations`. Section filtering also matches announcement-header entries that name the section. The row uses commencement evidence for the affected text when available and keeps each amending record's own status in `records`
 - A note’s `wording` gives the source clause for the listed amendment. Pass its `recordId` and `noteLocator` to `norlaw_get_provision` for the whole note. `modifiesAmendmentRefId` identifies an earlier amendment modified by the cited act. An undated note with no recognized commencement flag falls back to the amending record and identifies that basis.
 - Gazette announcement headers start in 2001, and structured part-level targets appear in some recent laws, mostly from 2023 on; each response's `scope` says so
 
@@ -168,6 +172,7 @@ The first start builds the mirror in the background: about 125 MB of Lovdata dow
 | Variable | Description | Default |
 |:---|:---|:---|
 | `NORLAW_MIRROR_DIR` | Writable directory for the SQLite mirror; use an absolute path on a local filesystem. The default is `norway-legislation-mcp-server` under `~/Library/Caches` (macOS), `%LOCALAPPDATA%` (Windows), or `$XDG_CACHE_HOME` / `~/.cache` (Linux). | OS cache directory |
+| `NORLAW_ACCEPT_BLANK_DATE_BOUNDS` | Set `false` to reject empty or whitespace-only `from` and `to` dates in document searches and amendment lists. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_HOST` | HTTP listener address. | `127.0.0.1` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
@@ -234,6 +239,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 | `src/index.ts` | `createApp()` entry point. Registers the eight tools and starts and stops the mirror worker. |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`): inputs, handlers, and result schemas. |
 | `src/mirror` | Lovdata manifest and archive download, the sync worker, and SQLite package generations. |
+| `src/config` | Server-specific input settings. |
 | `src/domain` | Source identity, HTML parsing, Markdown rendering, and commencement evidence. |
 | `src/lookup` | Citation parsing and resolution, and record and provision selection. |
 | `src/search` | Shared search filters, paging, and FTS query compilation. |

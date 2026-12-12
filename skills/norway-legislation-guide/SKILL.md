@@ -4,7 +4,7 @@ description: Use norlaw_* to verify Norwegian legal citations and provisions, di
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
@@ -33,6 +33,8 @@ Resolve an exact citation such as `lovdata.no/lov/2005-06-17-62/§14-9`, host-le
 
 **Find referring passages.** To see which provisions link to arbeidsmiljøloven § 14-9, call `norlaw_search_text` with `cites: { document: "arbeidsmiljøloven", section: "§ 14-9" }`. Follow a hit’s locator into its exact record to read the reference in context. This search covers links present in the published text. Use the authority search for the narrower question of which regulations rely on a provision as legal basis.
 
-**Trace authority.** Resolve the authority and run `norlaw_find_regulations` at the section level, with `section` or a whole section in `document`. A chapter, anchor or unparsed part there is not applied, and the notice says so. If the section search misses, try the whole authority and check whether local announcements are relevant. For a delegated path, cite both the regulation's basis and the delegation decision's link to the Act. Searches follow published legal-basis references with one delegation hop for Acts. Describe a miss within that scope.
+**Choose the scope for authority and amendment searches.** Pass a group as `section` (for example, `"kapittel 14"`) to include its own evidence and provisions beneath it in the selected outline. For historical work, check earlier section labels separately. Membership may have changed. A group embedded in `document` alone leaves the search unrestricted. A Lovdata URL with a unique element ID inside a provision selects that whole provision. Check the notice for dropped subdivisions, unresolved anchors or an explicit `section` overriding the citation. Split lists into separate calls.
+
+**Trace authority.** Resolve the authority and run `norlaw_find_regulations` at the section level, with `section` or a whole section in `document`. If the section search misses, try the whole authority and check whether local announcements are relevant. For a delegated path, cite both the regulation's basis and the delegation decision's link to the Act. Searches follow published legal-basis references with one delegation hop for Acts. Describe a miss within that scope.
 
 **Trace a change.** Read the consolidated provision and run `norlaw_list_amendments` for its section, passed as `section` or written in `document` (`arbeidsmiljøloven § 14-9`). Use `kind` (`amendment` vs `commencement`) to separate amending acts from Norsk Lovtidend commencement resolutions. Open the exact gazette records returned with the amendment evidence. A note row gives the act’s clause. Pair its `noteLocator` with its `recordId` to read the full note. When `modifiesAmendmentRefId` is present, distinguish the modifying act from the earlier amendment it changed. Read linked change notes, announcement headers, and structured targets alongside one another. Use target-specific commencement where it is evidenced. If the row falls back to commencement of the amending record, report that basis and leave the precise target date unresolved. If section-level evidence is sparse, widen to the instrument and inspect the announcements. An instrument-level hit alone cannot establish that the section changed.

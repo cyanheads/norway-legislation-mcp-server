@@ -1,6 +1,6 @@
 # norway-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-11 10:38:49
+Generated on: 2026-12-12 17:31:20
 
 ```text
 norway-legislation-mcp-server/
@@ -141,6 +141,8 @@ norway-legislation-mcp-server/
 │   └── norway-legislation-guide/
 │       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── server-config.ts
 │   ├── domain/
 │   │   ├── change-note.ts
 │   │   ├── commencement.ts
@@ -210,6 +212,7 @@ norway-legislation-mcp-server/
 │       ├── search-text.test.ts
 │       ├── source-label-and-snippet.test.ts
 │       ├── status-and-issuers.test.ts
+│       ├── strict-date-bounds.test.ts
 │       └── title-and-issuer-search.test.ts
 ├── .dockerignore
 ├── .env.example
