@@ -69,6 +69,29 @@ it('keeps ordinary not-found, unparsed, and explicit-edition outcomes distinct a
   expect(output).not.toHaveProperty('deferred');
 });
 
+it.each(['§ 1 første ledd, annet ledd', '§ 1 (2) a, (3)'])(
+  'distinguishes an embedded list from a standalone selector (%s)',
+  async (list) => {
+    const document = `${act} ${list}`;
+    expect(success(await runToolContract(lookupCitation, { citations: [document] }))).toMatchObject(
+      {
+        results: [{ outcome: 'found', document: { refId: act }, availability: 'unparsed' }],
+      },
+    );
+    expect(
+      success(await runToolContract(getProvision, { document, provisions: ['§ 1'] })),
+    ).toMatchObject({
+      found: true,
+      partReason: 'unparsed',
+    });
+    expect(
+      success(await runToolContract(getProvision, { document: act, provisions: [list] })),
+    ).toMatchObject({
+      provisions: [{ requested: list, outcome: 'not_found' }],
+    });
+  },
+);
+
 it('defers untouched citations and covers only the processed families on each continuation', async () => {
   const prefix = [...Array<string>(24).fill(`NL/${act}`), unknownLaw];
   const citations = [...prefix, ...prefix, journal];

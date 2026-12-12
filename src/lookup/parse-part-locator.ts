@@ -121,6 +121,7 @@ export function parsePartLocator(source: string): PartLocator | undefined {
   const label = normalizePartLabel(match[0]);
   rest = rest.slice(match[0].length);
   const tail: PartStep[] = [];
+  const kinds = new Set<PartStep['kind']>();
   for (;;) {
     // Steps are separated by whitespace and at most one comma (`§ 14-9, annet ledd, bokstav a`).
     rest = rest.trimStart();
@@ -128,9 +129,13 @@ export function parsePartLocator(source: string): PartLocator | undefined {
     if (comma) rest = rest.slice(1).trimStart();
     if (!rest) break;
     const step = readStep(rest);
-    // A comma before a step of the kind just read joins a list (`nr. 1, nr. 4`), not a deeper part.
-    if (!step || (comma && step.steps[0]?.kind === tail.at(-1)?.kind)) return undefined;
-    tail.push(...step.steps);
+    if (!step) return undefined;
+    // A comma can return to any earlier level in a list, including either level of `(2) a`.
+    for (const part of step.steps) {
+      if (comma && kinds.has(part.kind)) return undefined;
+      kinds.add(part.kind);
+      tail.push(part);
+    }
     rest = rest.slice(step.length);
   }
   return { label, ...(chapterPath.length && { chapterPath }), ...(tail.length && { tail }) };

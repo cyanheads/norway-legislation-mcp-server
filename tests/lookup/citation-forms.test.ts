@@ -253,4 +253,24 @@ describe('parsePartLocator separators', () => {
       expect(parsePartLocator(list), list).toBeUndefined();
     }
   });
+
+  it('keeps a trailing comma and repeated kinds on a path without a comma', () => {
+    expect(parsePartLocator('§ 14-9,')).toEqual(part('§14-9'));
+    expect(parsePartLocator('§ 14-9 (2) a (3)')).toEqual(
+      part('§14-9', ledd(2), bokstav('a'), ledd(3)),
+    );
+  });
+
+  it.each([
+    '§ 14-9 første ledd bokstav a, annet ledd',
+    '§ 10 nr. 1 bokstav a, nr. 2',
+    '§ 14-9 (2) a, (3)',
+    '§ 14-9 annet ledd første punktum, tredje ledd',
+    '§ 14-9 bokstav a nr. 1, (3) b',
+    '§ 14-9 første punktum bokstav a, andre pkt.',
+    '§ 14-9/nummer/1/bokstav/a , _n2',
+    '§ 14-9 (2) a nr. 1, bokstav b',
+  ])('recognizes a list even across intervening subdivision kinds (%s)', (list) => {
+    expect(parsePartLocator(list)).toBeUndefined();
+  });
 });
