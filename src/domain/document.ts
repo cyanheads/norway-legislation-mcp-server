@@ -18,8 +18,7 @@ export type DocumentKind =
 export type DocumentEdition = 'consolidated' | 'promulgated';
 export type DocumentStatus = 'in_force' | 'partly_pending' | 'not_in_force' | 'unknown';
 export type PartStep =
-  | { kind: 'ledd' | 'nr' | 'setning'; value: number }
-  | { kind: 'bokstav'; value: string };
+  { kind: 'ledd' | 'nr' | 'setning'; value: number } | { kind: 'bokstav'; value: string };
 
 export interface PartLocator {
   chapterPath?: string[];

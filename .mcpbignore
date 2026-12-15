@@ -39,5 +39,6 @@
 /bunfig.toml
 /wrangler.toml
 /biome.json
+/.tsbuildinfo*
 /tsconfig*.json
 /vitest.config.ts
