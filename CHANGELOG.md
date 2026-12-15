@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.4](changelog/0.3.x/0.3.4.md) — 2026-12-15
+
+Find passages that link to an EU act by CELEX number, separate amendments from commencement decisions and follow published chapter links from document outlines.
+
 ## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-12
 
 Regulation and amendment searches now match chapters by their provisions and follow Lovdata links to the enclosing section.
