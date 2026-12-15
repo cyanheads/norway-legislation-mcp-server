@@ -100,6 +100,12 @@ export const summarySchema = z
     status: z
       .enum(['in_force', 'partly_pending', 'not_in_force', 'unknown'])
       .describe('Observed commencement at the source build.'),
+    withdrawn: z
+      .literal(true)
+      .optional()
+      .describe(
+        'The gazette marks this record as withdrawn. Pass its recordId to norlaw_get_document to read gazetteNotes.',
+      ),
     dateInForceRaw: z.string().optional().describe('Authored commencement field.'),
     lastChange: z
       .strictObject({
@@ -128,6 +134,7 @@ export function documentSummary(row: DocumentRow): z.infer<typeof summarySchema>
     ...(doc.shortTitle !== undefined && { shortTitle: doc.shortTitle }),
     ...(doc.abbreviation !== undefined && { abbreviation: doc.abbreviation }),
     status: doc.status,
+    ...(doc.withdrawn && { withdrawn: true as const }),
     ...(doc.commencement.raw !== undefined && { dateInForceRaw: doc.commencement.raw }),
     ...(doc.lastChange !== undefined && { lastChange: doc.lastChange }),
     url: doc.url,

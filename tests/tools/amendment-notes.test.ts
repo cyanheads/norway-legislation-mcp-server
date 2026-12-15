@@ -2,7 +2,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { z } from '@cyanheads/mcp-ts-core';
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -183,9 +183,53 @@ async function list(args: z.input<typeof listAmendments.input>) {
   const content = response.content[0];
   expect(content?.type).toBe('text');
   if (content?.type !== 'text') throw new Error('Expected amendment text');
-  expect(JSON.parse(content.text)).toEqual(response.structuredContent);
-  return listAmendments.output.parse(response.structuredContent);
+  const { notice, ...payload } = z
+    .record(z.string(), z.unknown())
+    .parse(response.structuredContent);
+  expect(JSON.parse(content.text)).toEqual(payload);
+  if (notice !== undefined) {
+    expect(response.content).toContainEqual({
+      type: 'text',
+      text: expect.stringContaining(z.string().parse(notice)),
+    });
+  }
+  return { ...listAmendments.output.parse(payload), notice: z.string().optional().parse(notice) };
 }
+
+it('keeps unresolved documents distinct from past-end pages and empty histories', async () => {
+  const unresolved = await list({ document: 'Ukjent lov' });
+  expect(unresolved.notice).toContain('norlaw_search_documents');
+  expect(unresolved.document).toBeUndefined();
+  const end = await list({ document: act, section: '14-9', offset: 3 });
+  expect(end).toMatchObject({ total: 3, items: [] });
+  expect(end.notice).toBeUndefined();
+  const empty = await list({ document: 'lov/2020-01-01-42' });
+  expect(empty).toMatchObject({ total: 0, items: [], document: { refId: 'lov/2020-01-01-42' } });
+  expect(empty.coverage.incomplete).toContain('gazette1');
+});
+
+it('explains empty histories using only applied filters and loaded evidence', async () => {
+  const missing = await list({
+    document: act,
+    section: '14-9',
+    promulgation: { from: '2035-01-01' },
+  });
+  expect(missing.total).toBe(0);
+  expect(missing.notice).toMatch(/section.*promulgation/);
+  expect(missing.notice).toContain('Try');
+  expect(missing.notice).toContain('coverage.incomplete');
+  const embedded = await list({
+    document: 'Arbeidsmiljøloven § 14-9 annet ledd',
+    inForce: { from: '2035-01-01' },
+    includePending: false,
+    promulgation: { from: ' ' },
+  });
+  expect(embedded.notice).toMatch(/whole section.*section.*inForce.*includePending: false/);
+  expect(embedded.notice).not.toContain('promulgation');
+  const none = await list({ document: 'lov/2020-01-01-42', section: ' ', inForce: {} });
+  expect(none.notice).toMatch(/no linked amendment evidence.*loaded packages.*scope/i);
+  expect(none.notice).not.toMatch(/inForce|includeWithdrawn|widen/);
+});
 
 it('returns literal formulas and references from stored provisions on both surfaces', async () => {
   const result = await runToolContract(getProvision, {
@@ -721,6 +765,8 @@ it('classifies announcement-header-only commencement resolutions while keeping a
   });
 
   const result = await list({ document: target, limit: 100 });
+  expect(result.total).toBe(24);
+  expect(result.items.filter((item) => item.kind === 'commencement')).toHaveLength(19);
   const byId = new Map(result.items.map((item) => [item.amendingRefId, item]));
   for (const [refId, , expectedKind] of cases) {
     expect(byId.get(refId)?.kind, refId).toBe(expectedKind);
@@ -729,6 +775,42 @@ it('classifies announcement-header-only commencement resolutions while keeping a
   expect(byId.get('lov/2010-01-01-1')?.title).toBeUndefined();
   expect(PARSER_VERSION).toBe(10);
   expect(listAmendments.output.shape.items.element.shape.kind.description).toMatch(/commencement/i);
+
+  const amendments = await list({ document: target, kind: 'amendment', limit: 501 });
+  expect(amendments).toMatchObject({ total: 5, limit: 500, requestedLimit: 501 });
+  expect(amendments.items.map((item) => item.amendingRefId)).toEqual([
+    'forskrift/2023-06-16-962',
+    'forskrift/2023-06-16-963',
+    'forskrift/2023-06-16-964',
+    'lov/2015-06-19-65',
+    'lov/2010-01-01-1',
+  ]);
+  const input = { document: target, kind: 'commencement', limit: 1 } as const;
+  const first = await list(input);
+  expect(first).toMatchObject({
+    total: 19,
+    nextOffset: 1,
+    items: [
+      {
+        amendingRefId: 'forskrift/2023-06-16-943',
+        kind: 'commencement',
+        evidence: [{ source: 'announcement_header' }],
+      },
+    ],
+  });
+  const end = await list({ ...input, offset: 19 });
+  expect(end).toMatchObject({ total: 19, items: [] });
+  expect(end.nextOffset).toBeUndefined();
+  expect(end.notice).toBeUndefined();
+  const empty = await list({ ...input, section: '1' });
+  expect(empty.total).toBe(0);
+  expect(empty.notice).toContain('kind');
+  const bad = await runToolContract<Parameters<typeof runToolContract>[0]>(listAmendments, {
+    document: target,
+    kind: 'law',
+  });
+  expect(bad.structuredContent).toMatchObject({ error: { code: JsonRpcErrorCode.InvalidParams } });
+  expect(bad.content).toContainEqual({ type: 'text', text: expect.stringContaining('kind') });
 });
 
 it('narrows changeNotes[].raw to each act clause in norlaw_get_provision while preserving single-act fallback (#34)', async () => {

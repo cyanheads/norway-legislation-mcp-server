@@ -348,6 +348,42 @@ it('distinguishes gazette replacement markup from dated pending text', async () 
   ).toMatchObject({ document: { status: 'partly_pending' } });
 });
 
+it('keeps the gazette withdrawal separate from published commencement', async () => {
+  const edition = 'promulgated';
+  const document = 'forskrift/2022-01-01-4';
+  const detail = success(await runToolContract(getDocument, { document, edition }));
+  expect(detail).toMatchObject({
+    withdrawn: true,
+    gazetteNotes: [{ subtype: 'Utgått' }],
+    document: { refId: document, dateInForceRaw: '2020-01-01' },
+  });
+  const lookup = success(
+    await runToolContract(lookupCitation, { citations: [document, amendment], edition }),
+  );
+  expect(lookup).toMatchObject({
+    results: [{ document: { refId: document } }, { document: { refId: amendment } }],
+  });
+  expect(lookup).not.toHaveProperty('results.1.document.withdrawn');
+  const search = success(
+    await runToolContract(searchDocuments, {
+      edition,
+      query: 'Tilbaketrukket',
+      amendingActs: 'include',
+    }),
+  );
+  const summary = { refId: document, withdrawn: true, status: 'partly_pending' };
+  expect(search).toMatchObject({ total: 1, items: [summary] });
+  expect(detail).toMatchObject({ document: summary });
+  expect(lookup).toHaveProperty('results.0.document.withdrawn', true);
+  const passages = success(
+    await runToolContract(searchText, {
+      query: 'Tilbaketrukket',
+      edition,
+    }),
+  );
+  expect(passages).toMatchObject({ groups: [{ document: summary }] });
+});
+
 it('uses the matching provision commencement and the source build day in Oslo', async () => {
   expect(
     success(await runToolContract(listAmendments, { document: regulation, section: '§ 1' })),
@@ -408,6 +444,44 @@ it('preserves future, mixed, fallback and withdrawn amendment evidence', async (
         evidence: [{ source: 'structured_target' }],
       },
     ],
+  });
+});
+
+it('counts only matching withdrawals and distinguishes complete coverage', async () => {
+  const input = {
+    document: regulation,
+    section: '5',
+    kind: 'amendment',
+    inForce: { from: '2030-01-01' },
+  } as const;
+  const excluded = success(await runToolContract(listAmendments, input));
+  expect(excluded).toMatchObject({
+    total: 0,
+    notice: expect.stringMatching(/includeWithdrawn: false.*1 /),
+  });
+  expect(excluded.notice).not.toContain('coverage.incomplete');
+  expect(
+    success(await runToolContract(listAmendments, { ...input, includeWithdrawn: true })),
+  ).toMatchObject({ total: 1, items: [{ kind: 'amendment', status: 'withdrawn' }] });
+  for (const filters of [
+    { kind: 'commencement' },
+    { inForce: { to: '2029-12-31' } },
+    { promulgation: { from: '2035-01-01' } },
+  ] as const) {
+    const absent = success(await runToolContract(listAmendments, { ...input, ...filters }));
+    expect(absent.notice).not.toContain('includeWithdrawn');
+  }
+  const pending = success(
+    await runToolContract(listAmendments, {
+      document: regulation,
+      section: '2',
+      kind: 'amendment',
+      includePending: false,
+    }),
+  );
+  expect(pending).toMatchObject({
+    total: 0,
+    notice: expect.stringContaining('includePending: false'),
   });
 });
 

@@ -147,6 +147,11 @@ export const listAmendments = tool('norlaw_list_amendments', {
     section: optionalText.describe(
       'Match one whole section such as § 4 or 14-9, an exact authored label, or one group such as kapittel 14. A group matches its own label and descendant provisions in the selected outline. Historical membership may differ.',
     ),
+    kind: row.shape.kind
+      .optional()
+      .describe(
+        'Filter by amendment row kind before paging. Omit to include amendments and commencement decisions. Search tools use kinds for document types.',
+      ),
     promulgation: dateRange.describe('Promulgation date range.'),
     inForce: dateRange.describe('Effective date range.'),
     includePending: z.boolean().default(true).describe('Include pending-only amendments.'),
@@ -165,7 +170,7 @@ export const listAmendments = tool('norlaw_list_amendments', {
       .string()
       .optional()
       .describe(
-        'Guidance when the affected document cannot be resolved, or on a part in document the section filter did not apply exactly.',
+        'Guidance on an unresolved document, an embedded part the section filter did not apply exactly, or an empty history in the loaded packages.',
       ),
   },
   errors: [
@@ -300,6 +305,7 @@ export const listAmendments = tool('norlaw_list_amendments', {
       const inRange = (v: string | undefined, range: NonNullable<z.infer<typeof dateRange>>) =>
         v !== undefined && (!range.from || v >= range.from) && (!range.to || v <= range.to);
       const items: Item[] = [];
+      let excludedWithdrawals = 0;
       for (const g of grouped.values()) {
         /** Some consolidated notes misidentify a Gazette commencement decision as a modifier. */
         const modifierLinks = g.evidence.some((entry) => entry.modifiesAmendmentRefId);
@@ -330,6 +336,7 @@ export const listAmendments = tool('norlaw_list_amendments', {
           commencementTitle.test(pref.title.trim())
             ? 'commencement'
             : 'amendment';
+        if (i.kind && g.kind !== i.kind) continue;
         g.title = pref?.title;
         g.promulgationDate = pref?.promulgationDate;
         const operative = g.records.filter((v) => !v.withdrawn);
@@ -366,14 +373,14 @@ export const listAmendments = tool('norlaw_list_amendments', {
           else if (g.status !== 'unknown' || operative.some((v) => v.commencement.raw))
             g.statusBasis = 'amending_record_commencement';
         }
-        if (
-          (g.status === 'withdrawn' && !i.includeWithdrawn) ||
-          (g.status === 'pending' && !i.includePending)
-        )
-          continue;
+        if (g.status === 'pending' && !i.includePending) continue;
         if (i.promulgation && !inRange(g.promulgationDate, i.promulgation)) continue;
         const range = i.inForce;
         if (range && !g.effectiveDates.some((v) => inRange(v, range))) continue;
+        if (g.status === 'withdrawn' && !i.includeWithdrawn) {
+          excludedWithdrawals++;
+          continue;
+        }
         items.push(g);
       }
       const sortDate = (g: Item) =>
@@ -383,12 +390,34 @@ export const listAmendments = tool('norlaw_list_amendments', {
           sortDate(b).localeCompare(sortDate(a)) || a.amendingRefId.localeCompare(b.amendingRefId),
       );
       const p = page(items.length, i.limit, i.offset, 500);
-      if (filter.notice) {
-        const empty = items.length
-          ? ''
-          : ' Try the document without a section or broaden the amendment filters.';
-        ctx.enrich.notice(`${filter.notice}${empty}`);
+      const notices = filter.notice ? [filter.notice] : [];
+      if (!items.length) {
+        const filters = [
+          filter.sections && 'section',
+          i.kind && `kind: ${i.kind}`,
+          i.promulgation && 'promulgation',
+          i.inForce && 'inForce',
+          !i.includePending && 'includePending: false',
+        ].filter(Boolean);
+        if (excludedWithdrawals) {
+          notices.push(
+            `With includeWithdrawn: false, the search excluded ${excludedWithdrawals} otherwise matching withdrawn instrument${excludedWithdrawals === 1 ? '' : 's'}. Try includeWithdrawn: true.`,
+          );
+        }
+        if (filters.length) {
+          notices.push(
+            `No rows match all filters in the loaded packages. Try widening or removing ${filters.join(', ')}.`,
+          );
+        } else if (!excludedWithdrawals) {
+          notices.push(
+            'No linked amendment evidence was found in the loaded packages. See scope for the sources and dates covered.',
+          );
+        }
+        if (context.coverage.incomplete.length) {
+          notices.push('Coverage is incomplete. Check coverage.incomplete for missing packages.');
+        }
       }
+      if (notices.length) ctx.enrich.notice(notices.join(' '));
       return {
         ...context,
         ...p,
