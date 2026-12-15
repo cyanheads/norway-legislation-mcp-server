@@ -175,9 +175,37 @@ export function statusFilter(p: Predicate, state: z.infer<typeof status>, includ
     );
   } else if (state !== 'any') where(p, 'd.status=?', state);
 }
+function referenceKey(field: 'legalArea' | 'ministry', value: string) {
+  const key = normalizeAlias(value);
+  if (!key)
+    throw validationError(`The ${field} filter has no searchable terms.`, {
+      reason: 'empty_terms',
+      recovery: {
+        hint: `Omit ${field} or choose a value from norlaw_list_reference with topic ${field === 'legalArea' ? 'legal_areas' : 'ministries'}.`,
+      },
+    });
+  return key;
+}
+
+export const ministryHint =
+  'Remove the ministry filter or choose an issuer from norlaw_list_reference with topic ministries.';
+export const gazetteCelexHint =
+  'Gazette text can mention an EU act without an indexed link. Try norlaw_search_text with a text query without celex or search the consolidated edition.';
+
+/** Restrict both searches to records indexed for this EU act. */
+export function celexFilter(p: Predicate, value: string) {
+  if (!/^[0-9][0-9]{4}[A-Z]{1,2}[0-9]{4}(?:[A-Z0-9()_-]+)?$/i.test(value))
+    throw validationError('Use a CELEX identifier such as 32016R0679.', {
+      reason: 'invalid_celex',
+    });
+  const key = value.toUpperCase();
+  where(p, 'd.id IN (SELECT doc_id FROM celex_links WHERE value=?)', key);
+  return key;
+}
+
 /** Match an indexed issuer or the previously published whole-header value. */
 export function ministryFilter(p: Predicate, name: string) {
-  const key = normalizeAlias(name);
+  const key = referenceKey('ministry', name);
   where(
     p,
     '(d.id IN (SELECT doc_id FROM document_ministries WHERE key=?) OR d.ministry_key=?)',
@@ -192,13 +220,12 @@ export function baseFilters(i: SearchInput, scope: ReturnType<typeof effectiveSc
   const p: Predicate = { clauses: ['d.edition=?'], params: [scope.edition] };
   statusFilter(p, scope.status);
   kindFilter(p, i.kinds);
-  const legalKey = i.legalArea && normalizeAlias(i.legalArea);
-  if (legalKey && i.legalArea) {
+  if (i.legalArea) {
     where(
       p,
       'd.id IN (SELECT doc_id FROM legal_areas WHERE value IN (?,?))',
       i.legalArea.toLowerCase(),
-      legalKey,
+      referenceKey('legalArea', i.legalArea),
     );
   }
   return p;

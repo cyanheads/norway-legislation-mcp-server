@@ -112,6 +112,34 @@ function verify(result: Awaited<ReturnType<typeof runToolContract>>, expected: o
   return result.structuredContent;
 }
 
+it('leaves a blank language unset and resolves a valid but unpublished tag as unavailable', async () => {
+  verify(await runToolContract(getDocument, { document: 'Grunnloven', language: '' }), {
+    found: true,
+    document: { language: 'nb' },
+  });
+  verify(await runToolContract(lookupCitation, { citations: ['Grunnloven'], language: 'nb-NO' }), {
+    results: [{ outcome: 'language_unavailable' }],
+  });
+});
+
+it('explains BCP 47 syntax in the validation message and recovery hint of each read tool', async () => {
+  const args = { document: 'Grunnloven', language: 'nb_NO' };
+  const guidance = expect.stringMatching(/language.*BCP 47.*nb/);
+  for (const response of [
+    await runToolContract(getDocument, args),
+    await runToolContract(getProvision, { ...args, provisions: ['§100'] }),
+    await runToolContract(lookupCitation, { citations: [args.document], language: args.language }),
+  ]) {
+    expect(response.structuredContent).toMatchObject({
+      error: {
+        message: guidance,
+        data: { reason: 'invalid_arguments', recovery: { hint: guidance } },
+      },
+    });
+    expect(response.content).toContainEqual(expect.objectContaining({ text: guidance }));
+  }
+});
+
 it('applies the published language filter before preferring a current work', async () => {
   for (const [language, refId, otherRef, status] of [
     ['no', pendingRef, currentRef, 'not_in_force'],

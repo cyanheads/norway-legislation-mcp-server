@@ -3,9 +3,11 @@
 import type { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import type { DocumentPart, PartLocator, PartStep } from '../domain/document.js';
 import { normalizePartLabel } from '../domain/identity.js';
 import { type DocumentRow, documentMetadata, sourceBuild } from './document-row.js';
+import { type Citation, parseDocumentCitation } from './parse-document-citation.js';
 import { parsePartLocator } from './parse-part-locator.js';
 import type {
   exactSelectorSchema,
@@ -32,7 +34,7 @@ export type Part = Omit<DocumentPart, 'markdown' | 'text'> & {
 export type PartSelection =
   | { kind: 'found'; part: Part; future: Part[] }
   | { kind: 'ambiguous'; candidates: Part[] }
-  | { kind: 'unverified_address'; part: Part }
+  | { kind: 'unverified_address'; part: Part; future: Part[] }
   | { kind: 'not_found' | 'source_build_changed' };
 
 function equal<T>(a: readonly T[], b: readonly T[]): boolean {
@@ -106,16 +108,53 @@ function matchesLabel(part: Part, label: string): boolean {
   return key === label || (/^a\d/.test(label) && key.split('/').at(-1) === label);
 }
 
+function sameRecord(link: Citation, doc: DocumentRow): boolean {
+  return (
+    (link.type === 'dok' && link.key === doc.dok_id) ||
+    (link.type === 'ref' && link.key === doc.ref_id)
+  );
+}
+
 /** Resolve a source XPath equivalent or a legal label plus explicit subdivision path. */
 export function selectPart(
   parts: Part[],
   doc: DocumentRow,
   selector: ExactSelector,
+  urlAnchor?: string,
 ): PartSelection {
   if (typeof selector !== 'string' && 'sourcePath' in selector) {
     if (!sameBuild(doc, selector.build)) return { kind: 'source_build_changed' };
     const part = parts.find((node) => equal(node.sourcePath, selector.sourcePath));
     return part ? { kind: 'found', part, future: [] } : { kind: 'not_found' };
+  }
+  if (typeof selector === 'string' && selector.includes('/')) {
+    const link = parseDocumentCitation(selector);
+    if (link.urlAnchor && link.provision) {
+      if (!sameRecord(link, doc)) return { kind: 'not_found' };
+      return selectPart(parts, doc, link.provision, link.urlAnchor);
+    }
+  }
+  if (urlAnchor) {
+    const fragment = urlAnchor.startsWith('#');
+    const address = fragment ? urlAnchor.slice(1) : urlAnchor;
+    const exact = parts.filter(
+      (part) => part.elementId === address || part.absoluteAddress === address,
+    );
+    if (exact.length) return choosePart(exact);
+    if (!fragment) {
+      // Duplicate links get distinct fragments for display. Keep their authored addresses tied.
+      const suffix = `/${address}`;
+      const encoded = new URL('https://lovdata.no');
+      encoded.pathname = suffix;
+      const encodedSuffix = encoded.pathname;
+      const published = parts.filter((part) => {
+        const url = part.authoredUrl ?? part.url;
+        if (!url || (!url.endsWith(suffix) && !url.endsWith(encodedSuffix))) return false;
+        const link = parseDocumentCitation(url);
+        return sameRecord(link, doc) && link.urlAnchor === address;
+      });
+      if (published.length) return choosePart(published);
+    }
   }
   const query = typeof selector === 'string' ? parsePartLocator(selector) : selector;
   if (!query) {
@@ -191,7 +230,7 @@ export function selectPart(
   if (tail.at(-1)?.kind === 'setning') {
     const parentTail = tail.slice(0, -1);
     const parent = choosePart(parentTail.length ? descendants(parentTail) : anchors, parentTail);
-    if (parent.kind === 'found') return { kind: 'unverified_address', part: parent.part };
+    if (parent.kind === 'found') return { ...parent, kind: 'unverified_address' };
     if (parent.kind === 'ambiguous') return parent;
   }
   return { kind: 'not_found' };
@@ -232,46 +271,73 @@ function choosePart(parts: Part[], requestedTail?: PartStep[]): PartSelection {
   return { kind: 'found', part: preferred, future };
 }
 
-/** Validate selectors that imply an exact address in addition to an embedded citation. */
-export function checkCitationPart(
-  parts: Part[],
-  doc: DocumentRow,
-  embedded: PartLocator | undefined,
-  selector: ExactSelector,
-): ExactSelector {
-  if (!embedded) return selector;
-  const implied = selectPart(parts, doc, embedded);
-  const direct = selectPart(parts, doc, selector);
-  if (implied.kind === 'found' && direct.kind === 'found') {
-    const same =
-      withinPath(direct.part.sourcePath, implied.part.sourcePath) ||
-      implied.future.some((part) => withinPath(direct.part.sourcePath, part.sourcePath));
-    if (!same)
-      throw validationError(
-        'The supplied part conflicts with the provision embedded in the document citation.',
-        { reason: 'conflicting_citation_part' },
-      );
-    return selector;
+/** Address embedded in a resolved document citation, including its spelling for notices. */
+export interface EmbeddedPart {
+  locator: PartLocator;
+  text: string;
+  urlAnchor: string | undefined;
+}
+
+/** Resolve the embedded restriction once for all range endpoints or provision requests. */
+export function partReader(parts: Part[], doc: DocumentRow, embedded?: EmbeddedPart) {
+  const implied = embedded && selectPart(parts, doc, embedded.locator, embedded.urlAnchor);
+  const roots =
+    implied?.kind === 'ambiguous'
+      ? implied.candidates
+      : implied && 'part' in implied
+        ? [implied.part, ...implied.future]
+        : [];
+  const contains = (node: Part) =>
+    roots.some((root) => withinPath(node.sourcePath, root.sourcePath));
+
+  function resolve(selector: ExactSelector): PartSelection {
+    if (implied && selector === embedded?.locator) return implied;
+    const direct = selectPart(parts, doc, selector);
+    if (!embedded || !implied) return direct;
+    if (direct.kind === 'found') {
+      if (implied.kind === 'found' && !contains(direct.part))
+        throw validationError(
+          'The supplied part conflicts with the provision embedded in the document citation.',
+          { reason: 'conflicting_citation_part' },
+        );
+      return direct;
+    }
+    const legal =
+      typeof selector === 'string'
+        ? parsePartLocator(selector)
+        : 'label' in selector
+          ? selector
+          : undefined;
+    if (!legal) return direct;
+    if (
+      implied.kind === 'found' &&
+      implied.part.kind === 'group' &&
+      implied.part.labelKey &&
+      !legal.chapterPath
+    ) {
+      return selectPart(parts, doc, {
+        ...legal,
+        chapterPath: [...implied.part.chapterPath, implied.part.labelKey],
+      });
+    }
+    return groupKey(legal.label) === groupKey(embedded.locator.label)
+      ? selectPart(parts, doc, { ...embedded.locator, ...legal })
+      : direct;
   }
-  const legal =
-    typeof selector === 'string'
-      ? parsePartLocator(selector)
-      : 'label' in selector
-        ? selector
-        : undefined;
-  if (
-    legal &&
-    implied.kind === 'found' &&
-    implied.part.kind === 'group' &&
-    implied.part.labelKey &&
-    !legal.chapterPath
-  ) {
-    return { ...legal, chapterPath: [...implied.part.chapterPath, implied.part.labelKey] };
+
+  // Only returned nodes count. A tentative spelling of a range may resolve differently.
+  function notice(selected: Part[]): string | undefined {
+    if (!embedded || !implied || implied.kind === 'found' || selected.every(contains))
+      return undefined;
+    const reason =
+      implied.kind === 'ambiguous'
+        ? 'ambiguous'
+        : implied.kind === 'unverified_address'
+          ? 'unverified'
+          : 'not found';
+    return `The embedded address "${escapeMarkdownInline(embedded.text)}" was ${reason} and was not applied to the explicit selection.`;
   }
-  if (legal && groupKey(legal.label) === groupKey(embedded.label)) {
-    return { ...embedded, ...legal };
-  }
-  return selector;
+  return { resolve, notice };
 }
 
 /** Create exact locator and citation metadata without inventing a Lovdata fragment. */

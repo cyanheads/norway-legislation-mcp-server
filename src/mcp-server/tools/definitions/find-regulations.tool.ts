@@ -17,6 +17,7 @@ import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
   kindFilter,
   ministryFilter,
+  ministryHint,
   optionalText,
   type Predicate,
   page,
@@ -105,6 +106,13 @@ export const findRegulations = tool('norlaw_find_regulations', {
   },
   errors: [
     {
+      reason: 'empty_terms',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The ministry filter has no searchable terms.',
+      recovery: 'Omit ministry or choose a value from norlaw_list_reference with topic ministries.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'incompatible_filters',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The result kind is a law or local regulations were requested without local coverage.',
@@ -132,6 +140,18 @@ export const findRegulations = tool('norlaw_find_regulations', {
         'incompatible_filters',
         'Choose regulation kinds and enable includeLocal for local regulations.',
       );
+    const predicate: Predicate = {
+      clauses: [
+        'd.id IN (SELECT doc_id FROM authority)',
+        i.includeLocal
+          ? "(d.edition='consolidated' OR d.kind='local_regulation')"
+          : "d.edition='consolidated'",
+      ],
+      params: [],
+    };
+    kindFilter(predicate, i.kinds);
+    statusFilter(predicate, i.status, i.includeLocal);
+    if (i.ministry) ministryFilter(predicate, i.ministry);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(
         freshness,
@@ -174,19 +194,8 @@ export const findRegulations = tool('norlaw_find_regulations', {
       const cte = `WITH authority AS (
  SELECT e.doc_id,'direct' AS type,e.target_section AS section,NULL AS delegationRefId,NULL AS delegationRecordId,e.url AS url,NULL AS viaUrl FROM basis_edges e WHERE ${direct}
  ${delegated})`;
-      const predicate: Predicate = {
-        clauses: [
-          'd.id IN (SELECT doc_id FROM authority)',
-          i.includeLocal
-            ? "(d.edition='consolidated' OR d.kind='local_regulation')"
-            : "d.edition='consolidated'",
-        ],
-        params: [...authorityArgs],
-      };
-      kindFilter(predicate, i.kinds);
-      statusFilter(predicate, i.status, i.includeLocal);
-      if (i.ministry) ministryFilter(predicate, i.ministry);
-      const { clauses, params } = predicate;
+      const { clauses } = predicate;
+      const params = [...authorityArgs, ...predicate.params];
       const from = ` FROM active_documents d WHERE ${clauses.join(' AND ')}`;
       const total =
         db.prepare<{ n: number }>(`${cte} SELECT count(*) AS n${from}`).get(...params)?.n ?? 0;
@@ -244,7 +253,9 @@ export const findRegulations = tool('norlaw_find_regulations', {
           : isAct
             ? 'Try the Act without a section, a wider status, or includeLocal for local announcements.'
             : 'Try the authority without a section, a wider status, or includeLocal for local announcements.';
-      const notice = [filter.notice, empty].filter((text) => text !== undefined).join(' ');
+      const notice = [filter.notice, empty, total === 0 && i.ministry ? ministryHint : undefined]
+        .filter((text) => text !== undefined)
+        .join(' ');
       if (notice) ctx.enrich.notice(notice);
       return {
         ...context,

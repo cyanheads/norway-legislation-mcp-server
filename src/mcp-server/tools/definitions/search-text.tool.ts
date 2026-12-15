@@ -8,14 +8,16 @@ import {
   sourceBuildSchema,
   summarySchema,
 } from '../../../lookup/document-row.js';
-import { parseDocumentCitation } from '../../../lookup/parse-document-citation.js';
+
 import { parsePartLocator } from '../../../lookup/parse-part-locator.js';
 import { groupLabel, parseSectionFilter } from '../../../lookup/parse-section-filter.js';
 import { resolveDocument } from '../../../lookup/resolve-document.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
   baseFilters,
+  celexFilter,
   effectiveScope,
+  gazetteCelexHint,
   optionalText,
   page,
   pageFields,
@@ -24,7 +26,7 @@ import {
   searchFilters,
   where,
 } from '../../../search/filters.js';
-import { ftsExpression } from '../../../search/fts-expression.js';
+import { ftsExpression, ftsQueryHint } from '../../../search/fts-expression.js';
 import { formatResult, resultContext, resultFields } from '../../../shared/result.js';
 
 const hitSchema = z
@@ -55,24 +57,25 @@ const textRanking =
 const contentHitSql =
   "(bm25(search_fts,0,1,1)<0 AND NOT (b.heading IS NULL AND b.label IS NULL AND rtrim(b.plain_text,'.')=rtrim(d.title,'.')))";
 const conjunction = new Intl.ListFormat('en', { type: 'conjunction' });
+const linkedPassage = `b.searchable=1 AND b.plain_text<>'' AND EXISTS (
+  SELECT 1 FROM json_each(b.data,'$.links') link WHERE link.value ->> '$.celex'=?
+)`;
 export const searchText = tool('norlaw_search_text', {
   title: 'Search Norwegian legislation text',
   annotations: readOnly,
   description:
-    'Search titles, headings and provision text, or find passages with authored links to a cited instrument or section. Combine query and cites to apply both filters. Read the source passage with norlaw_get_provision using the returned recordId and locator.',
+    'Search titles, headings and provision text, or find passages with authored links. Supply query, cites, or celex in any combination. All criteria must match the same passage. Read it with norlaw_get_provision using the returned recordId and locator.',
   input: z.strictObject({
     ...searchFilters,
     ...paging,
     limit: paging.limit.describe('Ranked passage hits per page, capped at 200. Defaults to 25.'),
     offset: paging.offset.describe('Ranked passage hits to skip before grouping by document.'),
-    query: z
-      .string()
-      .trim()
-      .min(1)
-      .optional()
-      .describe(
-        'Search words, phrases in double quotes or «guillemets», prefixes with *, and groups using uppercase AND, OR and binary NOT. Outside phrases, §, periods, commas, slashes, question marks and colons followed by whitespace separate terms. Required if cites is absent.',
-      ),
+    query: optionalText.describe(
+      'Search words, phrases in double quotes or «guillemets», prefixes with *, and groups using uppercase AND, OR and binary NOT. Each operand needs an indexable term. Outside phrases, §, periods, commas, slashes, question marks and colons followed by whitespace separate terms. Supply query, cites, or celex in any combination.',
+    ),
+    celex: optionalText.describe(
+      'Require an authored passage link to a European Union act by CELEX number, such as 32016R0679. Gazette text can mention an act without an indexed link.',
+    ),
     cites: z
       .strictObject({
         document: z
@@ -129,8 +132,23 @@ export const searchText = tool('norlaw_search_text', {
     {
       reason: 'missing_search_criteria',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Neither a text query nor a citation target was provided.',
-      recovery: 'Provide query, cites, or both.',
+      when: 'No query, cites, or celex criterion was provided.',
+      recovery: 'Provide query, cites, or celex in any combination.',
+    },
+    {
+      reason: 'invalid_celex',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The CELEX identifier is malformed.',
+      recovery: 'Supply a CELEX identifier such as 32016R0679.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'empty_terms',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The legalArea filter has no searchable terms.',
+      recovery:
+        'Omit legalArea or choose a value from norlaw_list_reference with topic legal_areas.',
+      thrownBy: 'service',
     },
     {
       reason: 'invalid_section_filter',
@@ -154,9 +172,8 @@ export const searchText = tool('norlaw_search_text', {
     {
       reason: 'invalid_fts_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The expression uses unsupported full-text syntax.',
-      recovery:
-        'Use words, a quoted phrase, prefix*, parentheses, or binary AND, OR and NOT between terms.',
+      when: 'The expression uses unsupported syntax or an operand has no indexable term.',
+      recovery: ftsQueryHint,
       thrownBy: 'service',
     },
     {
@@ -175,38 +192,38 @@ export const searchText = tool('norlaw_search_text', {
       retryable: true,
     },
   ],
-  handler(i, ctx) {
-    if (!i.query && !i.cites)
-      throw ctx.fail('missing_search_criteria', 'A query or citation target is required.');
-    const expression = i.query && ftsExpression(i.query);
-    const citation = i.cites && parseDocumentCitation(i.cites.document);
-    const embedded = citation?.provision;
+  async handler(i, ctx) {
+    if (!i.query && !i.cites && !i.celex)
+      throw ctx.fail('missing_search_criteria', 'Supply at least one of query, cites, or celex.');
+    const expression = i.query && (await ftsExpression(i.query));
     const section = i.cites?.section && parseSectionFilter(i.cites.section);
     const explicit = i.cites?.section && parsePartLocator(i.cites.section);
-    if (
-      citation?.unparsedPart ||
-      (embedded &&
-        (embedded.tail ||
-          embedded.chapterPath ||
-          embedded.elementId ||
-          groupLabel.test(embedded.label))) ||
-      (i.cites?.section && (!explicit || groupLabel.test(explicit.label)))
-    ) {
-      throw ctx.fail(
-        'invalid_citation_target',
-        'The citation target must identify an instrument or one whole section.',
-      );
-    }
-    const embeddedSections = embedded && parseSectionFilter(embedded.label);
-    if (section && embeddedSections && !section.some((key) => embeddedSections.includes(key))) {
-      throw ctx.fail('conflicting_cited_sections', 'The two citation target sections differ.');
-    }
-    const sections = section ?? embeddedSections;
     const scope = effectiveScope(i);
+    const documents = baseFilters(i, scope);
+    const celex = i.celex && celexFilter(documents, i.celex);
     return withMirrorSnapshot((db, freshness) => {
+      const cited = i.cites && resolveDocument(db, i.cites.document, { crossEdition: true });
+      const embedded = cited?.provision;
+      if (
+        cited?.unparsedPart ||
+        (embedded &&
+          (embedded.tail ||
+            embedded.chapterPath ||
+            embedded.elementId ||
+            groupLabel.test(embedded.label))) ||
+        (i.cites?.section && (!explicit || groupLabel.test(explicit.label)))
+      ) {
+        throw ctx.fail(
+          'invalid_citation_target',
+          'The citation target must identify an instrument or one whole section.',
+        );
+      }
+      const embeddedSections = embedded && parseSectionFilter(embedded.label);
+      if (section && embeddedSections && !section.some((key) => embeddedSections.includes(key))) {
+        throw ctx.fail('conflicting_cited_sections', 'The two citation target sections differ.');
+      }
+      const sections = section ?? embeddedSections;
       const context = resultContext(freshness, scope.families, 'complete');
-      const p = baseFilters(i, scope);
-      if (expression) where(p, 'search_fts MATCH ?', expression);
       const ids: number[] = [];
       const wholeParts: string[] = [];
       const unresolved: {
@@ -226,29 +243,34 @@ export const searchText = tool('norlaw_search_text', {
             candidates: r.candidates.map(documentSummary),
           });
       }
-      if (i.documents) where(p, 'd.id IN (SELECT value FROM json_each(?))', JSON.stringify(ids));
+      if (i.documents)
+        where(documents, 'd.id IN (SELECT value FROM json_each(?))', JSON.stringify(ids));
+      const p = celex
+        ? { clauses: [...documents.clauses], params: [...documents.params] }
+        : documents;
+      if (celex) where(p, linkedPassage, celex);
+      if (expression) where(p, 'search_fts MATCH ?', expression);
       let targetNotice: string | undefined;
-      if (i.cites && citation) {
-        const r = resolveDocument(db, citation, { crossEdition: true });
-        if (r.found) {
+      if (i.cites && cited) {
+        if (cited.found) {
           const target = 'SELECT part_id FROM part_links WHERE target_ref_id=?';
           if (sections) {
             where(
               p,
               `b.id IN (${target} AND section_key IN (SELECT value FROM json_each(?)))`,
-              r.document.work_key,
+              cited.document.work_key,
               JSON.stringify(sections),
             );
           } else {
-            where(p, `b.id IN (${target})`, r.document.work_key);
+            where(p, `b.id IN (${target})`, cited.document.work_key);
           }
         } else {
           unresolved.push({
             input: i.cites.document,
-            reason: r.reason,
-            candidates: r.candidates.map(documentSummary),
+            reason: cited.reason,
+            candidates: cited.candidates.map(documentSummary),
           });
-          targetNotice = r.notice;
+          targetNotice = cited.notice;
           where(p, '0');
         }
       }
@@ -331,6 +353,25 @@ export const searchText = tool('norlaw_search_text', {
         if (targetNotice) empty = targetNotice;
         else if (i.documents && ids.length === 0) {
           empty = 'Resolve the source documents in unresolved or remove the documents filter.';
+        } else if (celex) {
+          const scoped = `FROM active_documents d WHERE ${documents.clauses.join(' AND ')}`;
+          if (!db.prepare(`SELECT 1 ${scoped} LIMIT 1`).get(...documents.params)) {
+            empty =
+              'No indexed CELEX link matches the document filters. Check the number or widen the document scope.';
+          } else if (
+            (expression || i.cites) &&
+            db
+              .prepare(
+                `SELECT 1 ${scoped} AND EXISTS (SELECT 1 FROM parts b WHERE b.doc_id=d.id AND ${linkedPassage}) LIMIT 1`,
+              )
+              .get(...documents.params, celex)
+          ) {
+            empty =
+              'There are linked passages in this scope. Broaden or remove the other passage criteria.';
+          } else {
+            empty =
+              'Matching records have no searchable passage linked to this EU act. Use norlaw_search_documents with the same celex and amendingActs set to include.';
+          }
         } else if (i.cites) {
           const linkNotice = sections
             ? 'Check the source scope and filters, or supply only the instrument name or ID to find any link to it.'
@@ -340,7 +381,11 @@ export const searchText = tool('norlaw_search_text', {
           empty = 'Try Bokmål or Nynorsk spelling, a word prefix with *, or a wider status filter.';
         }
       }
-      const notice = [partNotice, empty].filter((text) => text !== undefined).join(' ');
+      const gazetteNotice =
+        total === 0 && celex && scope.edition === 'promulgated' ? gazetteCelexHint : undefined;
+      const notice = [partNotice, empty, gazetteNotice]
+        .filter((text) => text !== undefined)
+        .join(' ');
       if (notice) ctx.enrich.notice(notice);
       return {
         ...context,

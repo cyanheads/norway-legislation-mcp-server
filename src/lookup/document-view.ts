@@ -12,13 +12,12 @@ import {
   sourcePartLocatorSchema,
 } from './part-schema.js';
 import {
-  checkCitationPart,
   citePart,
-  type ExactSelector,
+  type EmbeddedPart,
   type Part,
   type PartSelection,
+  partReader,
   readMarkdown,
-  selectPart,
   withinPath,
 } from './select-part.js';
 
@@ -191,10 +190,10 @@ export function documentView(
   metadata: Metadata,
   parts: Part[],
   part: DocumentPartInput | undefined,
-  embedded?: PartLocator,
+  embedded?: EmbeddedPart,
   mode?: OutlineMode,
 ): View {
-  const selector = part ?? embedded;
+  const selector = part ?? embedded?.locator;
   if (!selector) return outline(parts, doc, metadata, mode ?? 'compact', parts.slice(0, 1));
   let range =
     typeof selector === 'string'
@@ -202,8 +201,7 @@ export function documentView(
       : 'from' in selector
         ? selector
         : undefined;
-  const resolve = (input: ExactSelector) =>
-    selectPart(parts, doc, checkCitationPart(parts, doc, embedded, input));
+  const { resolve, notice } = partReader(parts, doc, embedded);
   const exact =
     range && typeof selector === 'string' && /[–—]/u.test(selector) && parsePartLocator(selector)
       ? resolve(selector)
@@ -257,9 +255,11 @@ export function documentView(
     selected.reduce((size, node) => size + node.sizeBytes, 0) +
     (selected.length - 1) * Buffer.byteLength(separator);
   const scopedMode = part === undefined ? undefined : mode;
+  const warning = notice(selected);
   if (!scopedMode && sizeBytes <= maxTextBytes) {
     return {
       view: 'text',
+      ...(warning && { notice: warning }),
       part: selector,
       sizeBytes,
       selection,
@@ -280,14 +280,14 @@ export function documentView(
     else root = undefined;
   }
   const projection = outline(nodes, doc, metadata, scopedMode ?? 'full', selected);
+  const guidance = scopedMode
+    ? projection.notice
+    : 'Select narrower nodes from the outline, or use norlaw_get_provision with the recordId and whole locator for complete node text.';
   return {
     ...projection,
     part: selector,
     sizeBytes,
     selection,
-    ...(!scopedMode && {
-      notice:
-        'Select narrower nodes from the outline, or use norlaw_get_provision with the recordId and whole locator for complete node text.',
-    }),
+    ...(guidance || warning ? { notice: [warning, guidance].filter(Boolean).join(' ') } : {}),
   };
 }

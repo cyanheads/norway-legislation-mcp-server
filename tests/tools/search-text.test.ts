@@ -30,6 +30,12 @@ const titleOnlyAct = 'lov/2015-04-24-20';
 const secondTitleOnlyAct = 'lov/2016-05-20-10';
 const gazette = 'lovtidend-avd1-2024.tar.bz2';
 const laws = 'gjeldende-lover.tar.bz2';
+const central = 'gjeldende-sentrale-forskrifter.tar.bz2';
+const celex = '32016R0679';
+const euLink = '<a href="eu/32016r0679">(EU) 2016/679</a>';
+const law = 'lov/2025-06-20-105';
+const regulation = 'forskrift/2004-06-25-988';
+const headerOnly = 'lov/2025-06-20-106';
 const instrument = { document: 'Prøvearkivloven' };
 const cites = { ...instrument, section: '§ 1' };
 const expectedTextRanking =
@@ -69,6 +75,38 @@ beforeAll(async () => {
       {
         filename: laws,
         base: 'NL',
+        member: 'nl/nl-20250620-105.xml',
+        refId: law,
+        title: 'Personopplysninger',
+        extraHeaders:
+          '<dd class="legalArea"><a href="legal-areas/02.03">EU/EØS-rett</a><a href="legal-areas/33a.03">Transport</a></dd>',
+        markup: `<section data-name="Kapittel 1">
+          <article class="legalArticle" data-name="§ 1-3"><p>Innsyn ${euLink} og ${euLink} jf. <a href="/${aml}/§12-2">§ 12-2</a>.</p></article>
+          <article class="legalArticle" data-name="§ 1-4"><p>Sletting (EU) 2016/679 jf. <a href="/${aml}/§12-6">§ 12-6</a>.</p></article>
+          <article class="legalArticle" data-name="§ 1-5"><p>Arkivering ${euLink}.</p></article>
+        </section>`,
+      },
+      {
+        filename: central,
+        base: 'SF',
+        member: 'sf/sf-20040625-988.xml',
+        refId: regulation,
+        title: 'Forskrift om innsyn',
+        extraHeaders: '',
+        markup: `<article class="legalArticle" data-name="§ 35"><p>Regler ${euLink}.</p></article>`,
+      },
+      {
+        filename: laws,
+        base: 'NL',
+        member: 'nl/nl-20250620-106.xml',
+        refId: headerOnly,
+        title: 'Lov om arkivering',
+        extraHeaders: `<dd class="eeaReferences">${euLink}</dd>`,
+        markup: '<p>(EU) 2016/679. § 14-9 e-post ½ ₽ 🫠 \ue000 a\u0301 a"b.</p>',
+      },
+      {
+        filename: laws,
+        base: 'NL',
         member: 'nl/nl-20250115-002.xml',
         refId: citing,
         title: 'Vern i prøvearkivet',
@@ -91,7 +129,7 @@ beforeAll(async () => {
         refId: 'lov/2024-04-16-1',
         title: 'Vern i prøvearkivet',
         extraHeaders: '',
-        markup: '<p>Vern følger <a href="/lov/2020-01-15-1/§1">§ 1</a>.</p>',
+        markup: `<p>Vern følger <a href="/lov/2020-01-15-1/§1">§ 1</a> og ${euLink}.</p>`,
       },
       {
         filename: laws,
@@ -171,8 +209,20 @@ function failure(
   expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining(hint) });
 }
 
+it('keeps indexable quoted symbols and compound words as bound FTS phrases', async () => {
+  for (const term of ['14-9', 'e-post', '½', '§ 14-9', '₽', '🫠', '\ue000', 'a\u0301', 'a"b']) {
+    const query = `«${term}»*`;
+    expect(await ftsExpression(query)).toBe(`"${term.replaceAll('"', '""')}"*`);
+    success(await runToolContract(searchText, { query, documents: [headerOnly] }), {
+      total: 1,
+      unresolved: [],
+    });
+  }
+  expect(await ftsExpression('14-9 e-post ½')).toBe('"14-9" AND "e-post" AND "½"');
+});
+
 it('preserves full-text expressions and the ranked text-only reply', async () => {
-  expect(ftsExpression('§ 14-9 AND ("fast ansettelse" OR prøvecell*) NOT vikar')).toBe(
+  expect(await ftsExpression('§ 14-9 AND ("fast ansettelse" OR prøvecell*) NOT vikar')).toBe(
     '"14-9" AND ( "fast ansettelse" OR "prøvecell"* ) NOT "vikar"',
   );
   const result = await runToolContract(searchText, {
@@ -212,7 +262,7 @@ it('accepts ordinary punctuation and Norwegian phrases', async () => {
     ['«Måker og skjærgård»', '"Måker og skjærgård"'],
     ['«Sitert "ord"»', '"Sitert ""ord"""'],
   ] as const) {
-    expect.soft(ftsExpression(query)).toBe(ftsExpression(plain));
+    expect.soft(await ftsExpression(query)).toBe(await ftsExpression(plain));
   }
   const normal = await runToolContract(searchText, {
     query: '"Måker og skjærgård"',
@@ -236,11 +286,176 @@ it('identifies misplaced syntax and keeps the grammar bounded', async () => {
     ['vikariat *', 'position 10'],
     ['vikariat**', 'position 10'],
     ['.,/?', 'position 5'],
+    ['vikariat - innleie', 'position 10'],
+    ['"a\0b"', 'position 1'],
   ] as const) {
     const result = await runToolContract(searchText, { query });
     failure(result, 'invalid_fts_query', 'Use words, a quoted phrase');
     expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining(place) });
   }
+});
+
+it.each(['---', '_', '"..."', '"§"', '«  »', '---*', '"😀"', '"\u0301"', '""""'])(
+  'rejects tokenless %s at the operand position',
+  async (term) => {
+    for (const prefix of ['', 'vikariat AND ', 'vikariat OR ', 'vikariat NOT ', 'vikariat ', '(']) {
+      const query = prefix + term + (prefix === '(' ? ')' : '');
+      const result = await runToolContract(searchText, { query });
+      failure(result, 'invalid_fts_query', 'indexable');
+      expect(result.content).toContainEqual({
+        type: 'text',
+        text: expect.stringContaining(`position ${prefix.length + 1}`),
+      });
+    }
+  },
+);
+
+it('searches only CELEX-linked passages, with stable global paging and build-bound locators', async () => {
+  const first = searchText.output.parse(
+    success(await runToolContract(searchText, { celex: ' 32016r0679 ', limit: 2 }), {
+      total: 3,
+      nextOffset: 2,
+      groups: [
+        {
+          document: { refId: regulation },
+          hits: [{ position: 1, label: '§ 35', snippet: expect.stringContaining('Regler') }],
+        },
+        {
+          document: { refId: law },
+          hits: [{ position: 2, label: '§ 1-3', locator: { sourcePath: [0, 0] } }],
+        },
+      ],
+    }),
+  );
+  const group = first.groups[1];
+  const hit = group?.hits[0];
+  if (!group || !hit) throw new Error('Missing EU citation');
+  success(
+    await runToolContract(getProvision, {
+      document: group.document.recordId,
+      provisions: [hit.locator],
+    }),
+    {
+      provisions: [
+        {
+          outcome: 'found',
+          part: { links: expect.arrayContaining([expect.objectContaining({ celex })]) },
+        },
+      ],
+    },
+  );
+  success(await runToolContract(searchText, { celex, offset: 2 }), {
+    total: 3,
+    groups: [{ hits: [{ position: 3, label: '§ 1-5' }] }],
+  });
+  success(await runToolContract(searchText, { celex, offset: 1, limit: 2 }), {
+    total: 3,
+    groups: [
+      {
+        document: { refId: law },
+        hits: [
+          { position: 2, label: '§ 1-3' },
+          { position: 3, label: '§ 1-5' },
+        ],
+      },
+    ],
+  });
+  expect(
+    success(await runToolContract(searchText, { celex, offset: 3, limit: 501 }), {
+      total: 3,
+      groups: [],
+      limit: 200,
+    }),
+  ).not.toHaveProperty('notice');
+  success(await runToolContract(searchText, { celex, edition: 'promulgated', query: '  ' }), {
+    total: 1,
+    groups: [{ hits: [{ wholeBody: true }] }],
+  });
+});
+
+it('preserves legal area codes and labels in the CELEX document scope', async () => {
+  for (const legalArea of ['02.03', '33a.03', 'EU/EØS-rett']) {
+    success(await runToolContract(searchText, { celex, legalArea }), {
+      total: 2,
+      groups: [{ document: { refId: law } }],
+    });
+  }
+  success(await runToolContract(searchText, { celex, legalArea: ' ' }), { total: 3 });
+  success(await runToolContract(searchText, { celex, legalArea: '14.2' }), {
+    total: 0,
+    notice: expect.stringContaining('No indexed'),
+  });
+});
+
+it('intersects query, cites and celex before collapsing title-only matches', async () => {
+  success(await runToolContract(searchText, { celex, query: 'innsyn' }), {
+    total: 2,
+    ranking: expectedTextRanking,
+    groups: [
+      { document: { refId: law }, hits: [{ snippet: expect.stringContaining('⟦Innsyn⟧') }] },
+      { document: { refId: regulation }, hits: [{ snippet: expect.stringContaining('⟦innsyn⟧') }] },
+    ],
+  });
+  success(await runToolContract(searchText, { celex, query: 'personopplysninger' }), {
+    total: 1,
+    groups: [{ hits: [{ label: '§ 1-3' }] }],
+  });
+  success(
+    await runToolContract(searchText, {
+      celex,
+      query: 'innsyn',
+      cites: { document: aml, section: '§ 12-2' },
+    }),
+    { total: 1, groups: [{ hits: [{ label: '§ 1-3' }] }] },
+  );
+  for (const filter of [{ query: 'sletting' }, { cites: { document: aml, section: '§ 12-6' } }]) {
+    success(await runToolContract(searchText, { celex, ...filter }), {
+      total: 0,
+      notice: expect.stringContaining('linked passages'),
+    });
+  }
+});
+
+it('distinguishes document-only evidence from no CELEX match within the effective scope', async () => {
+  const { searchDocuments } = await import(
+    '@/mcp-server/tools/definitions/search-documents.tool.js'
+  );
+  expect((await runToolContract(searchDocuments, { celex })).structuredContent).toMatchObject({
+    total: 3,
+  });
+  success(await runToolContract(searchText, { celex, documents: [headerOnly], query: '2016' }), {
+    total: 0,
+    notice: expect.stringMatching(/norlaw_search_documents.*amendingActs.*include/),
+  });
+  success(await runToolContract(searchText, { celex, documents: [act] }), {
+    total: 0,
+    notice: expect.stringContaining('No indexed'),
+  });
+  success(
+    await runToolContract(searchText, {
+      celex,
+      cites: { document: 'Ukjent lov' },
+      documents: [`${law} § 1-3`],
+    }),
+    {
+      total: 0,
+      unresolved: [{ input: 'Ukjent lov' }],
+      notice: expect.stringContaining('not applied'),
+    },
+  );
+  for (const result of [
+    await runToolContract(searchText, { celex, kinds: ['local_regulation'] }),
+    await runToolContract(searchDocuments, { celex, kinds: ['local_regulation'] }),
+  ])
+    expect(success(result, { total: 0 })).toMatchObject({
+      notice: expect.stringMatching(/without celex.*consolidated/),
+    });
+  failure(
+    await runToolContract(searchText, { celex: '  ', query: ' ' }),
+    'missing_search_criteria',
+    'query, cites, or celex',
+  );
+  success(await runToolContract(searchText, { celex: ' ', cites }), { total: 1 });
 });
 
 it('matches distinct searchable passages and intersects link and text filters', async () => {
@@ -315,7 +530,7 @@ it('reports unavailable targets without widening hits and validates link-only in
   failure(
     await runToolContract(searchText, {}),
     'missing_search_criteria',
-    'Provide query, cites, or both.',
+    'query, cites, or celex',
   );
   failure(
     await runToolContract(searchText, { cites: { ...cites, section: '§ 1 andre ledd' } }),

@@ -2,20 +2,18 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
-import type { DocumentEdition, PartLocator } from '../domain/document.js';
+import type { DocumentEdition } from '../domain/document.js';
 import { languageTag } from '../domain/identity.js';
 import type { Freshness } from '../mirror/legislation-mirror.js';
 import { MirrorFailure, type PackageFamily, packageScope } from '../mirror/source.js';
 import type { DocumentRow } from './document-row.js';
 import { type Citation, parseDocumentCitation } from './parse-document-citation.js';
 
-export type DocumentResolution =
+type IdentityResolution =
   | {
       found: true;
       document: DocumentRow;
       alternatives: DocumentRow[];
-      provision?: PartLocator | undefined;
-      unparsedPart?: string | undefined;
     }
   | {
       found: false;
@@ -56,18 +54,39 @@ function isCurrent(row: DocumentRow): boolean {
   );
 }
 
-/** Match exact IDs before aliases, preserving unresolved candidates and edition or language mismatches. */
+interface ResolutionOptions {
+  crossEdition?: boolean;
+  edition?: DocumentEdition | undefined;
+  language?: string | undefined;
+}
+
+/** Keep the effective part even on a miss so citation filters can still validate it. */
+export type DocumentResolution = IdentityResolution & Pick<Citation, 'provision' | 'unparsedPart'>;
+
+/** A qualifying whole alias wins over a split citation, even when it names multiple works. */
 export function resolveDocument(
   db: SqliteHandle,
   document: string | Citation,
-  options?: {
-    edition?: DocumentEdition | undefined;
-    language?: string | undefined;
-    crossEdition?: boolean;
-  },
+  options?: ResolutionOptions,
 ): DocumentResolution {
   const citation = typeof document === 'string' ? parseDocumentCitation(document) : document;
-  const notFound = (match: 'unparsed' | 'unmatched'): DocumentResolution => ({
+  if (citation.type === 'alias' && citation.wholeKey) {
+    const whole = resolveIdentity(db, { type: 'alias', key: citation.wholeKey }, options);
+    if (whole.found || whole.reason === 'ambiguous') return whole;
+  }
+  return {
+    ...resolveIdentity(db, citation, options),
+    provision: citation.provision,
+    unparsedPart: citation.unparsedPart,
+  };
+}
+
+function resolveIdentity(
+  db: SqliteHandle,
+  citation: Citation,
+  options?: ResolutionOptions,
+): IdentityResolution {
+  const notFound = (match: 'unparsed' | 'unmatched'): IdentityResolution => ({
     found: false,
     reason: 'not_found',
     candidates: [],
@@ -75,7 +94,7 @@ export function resolveDocument(
     notice: 'Use norlaw_search_documents with the instrument title or verify the Lovdata citation.',
   });
   if (citation.type === 'invalid') return notFound('unparsed');
-  const ambiguous = (candidates: DocumentRow[]): DocumentResolution => ({
+  const ambiguous = (candidates: DocumentRow[]): IdentityResolution => ({
     found: false,
     reason: 'ambiguous',
     candidates,
@@ -193,8 +212,6 @@ export function resolveDocument(
     found: true,
     document: row,
     alternatives: [...alternatives.values()],
-    provision: citation.provision,
-    unparsedPart: citation.unparsedPart,
   };
 }
 

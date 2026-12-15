@@ -85,6 +85,56 @@ function success(result: Awaited<ReturnType<typeof runToolContract>>) {
   return result.structuredContent;
 }
 
+it('treats blank area and issuer filters as absent and unknown issuers as empty', async () => {
+  expect(
+    success(await runToolContract(searchDocuments, { legalArea: ' ', ministry: ' ' })),
+  ).toEqual(success(await runToolContract(searchDocuments, {})));
+  expect(
+    success(await runToolContract(findRegulations, { document: principal, ministry: ' ' })),
+  ).toMatchObject({ total: 1 });
+  expect(success(await runToolContract(searchDocuments, { ministry: 'Ukjent' }))).toMatchObject({
+    total: 0,
+  });
+  expect(
+    success(await runToolContract(findRegulations, { document: principal, ministry: 'Ukjent' })),
+  ).toMatchObject({ total: 0 });
+});
+
+it('combines ministry guidance with other filters only on an empty result', async () => {
+  const ministry = 'Ukjent';
+  const docs = success(
+    await runToolContract(searchDocuments, {
+      ministry,
+      legalArea: '14.2',
+      celex: '32016R0679',
+      edition: 'promulgated',
+    }),
+  );
+  const regulations = success(
+    await runToolContract(findRegulations, { document: principal, ministry }),
+  );
+  for (const result of [docs, regulations]) {
+    expect(result).toMatchObject({
+      total: 0,
+      notice: expect.stringMatching(/ministry.*norlaw_list_reference.*ministries/),
+    });
+  }
+  expect(docs).toMatchObject({ notice: expect.stringContaining('legal-area') });
+  expect(docs).toMatchObject({ notice: expect.stringContaining('without celex') });
+  expect(regulations).toMatchObject({ notice: expect.stringContaining('without a section') });
+  expect(
+    success(await runToolContract(findRegulations, { document: 'Ukjent lov', ministry })),
+  ).toEqual(success(await runToolContract(findRegulations, { document: 'Ukjent lov' })));
+  expect(
+    success(
+      await runToolContract(findRegulations, { document: principal, ministry: health, offset: 1 }),
+    ),
+  ).not.toHaveProperty('notice');
+  expect(
+    success(await runToolContract(searchDocuments, { ministry: health, offset: 1 })),
+  ).not.toHaveProperty('notice');
+});
+
 it('preserves explicit date ordering, exact term matching and the complete issuer header', async () => {
   expect(
     success(await runToolContract(searchDocuments, { query: name, sort: 'date' })),

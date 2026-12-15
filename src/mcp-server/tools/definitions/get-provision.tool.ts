@@ -15,11 +15,11 @@ import {
   partTextSchema,
 } from '../../../lookup/part-schema.js';
 import {
-  checkCitationPart,
   citePart,
   documentParts,
+  type Part,
+  partReader,
   partText,
-  selectPart,
 } from '../../../lookup/select-part.js';
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import { readOnly } from '../../../search/filters.js';
@@ -94,7 +94,10 @@ export const getProvision = tool('norlaw_get_provision', {
     ...missFields,
   }),
   enrichment: {
-    notice: z.string().optional().describe('Guidance for an unresolved lookup or deferred batch.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('Guidance for an unresolved lookup, unapplied embedded address or deferred batch.'),
   },
   errors: [
     {
@@ -132,7 +135,7 @@ export const getProvision = tool('norlaw_get_provision', {
     const requestedParts = input.provisions.slice(0, provisionBatchLimit);
     for (const selector of requestedParts) validateSourceSelector(input.document, selector);
     return withMirrorSnapshot((db, freshness) => {
-      const { context, resolution } = resolveReadTarget(db, freshness, input);
+      const { context, resolution, embedded } = resolveReadTarget(db, freshness, input);
       if (!resolution.found) {
         ctx.enrich({ notice: resolution.notice });
         return {
@@ -153,15 +156,13 @@ export const getProvision = tool('norlaw_get_provision', {
           partReason: 'unparsed' as const,
         };
       }
-      const parts = documentParts(db, doc);
+      const reader = partReader(documentParts(db, doc), doc, embedded);
+      const returned: Part[] = [];
       const provisions = requestedParts.map((requested): z.infer<typeof provisionResult> => {
         ctx.signal.throwIfAborted();
-        const selected = selectPart(
-          parts,
-          doc,
-          checkCitationPart(parts, doc, resolution.provision, requested),
-        );
+        const selected = reader.resolve(requested);
         if (selected.kind === 'found') {
+          returned.push(selected.part, ...selected.future);
           const state = selected.part.state;
           return {
             requested,
@@ -195,11 +196,11 @@ export const getProvision = tool('norlaw_get_provision', {
         };
       });
       const deferred = input.provisions.slice(provisionBatchLimit);
-      if (deferred.length) {
-        ctx.enrich({
-          notice: `Submit deferred with the same document, edition and language to continue (${deferred.length} remaining).`,
-        });
-      }
+      const continuation = deferred.length
+        ? `Submit deferred with the same document, edition and language to continue (${deferred.length} remaining).`
+        : undefined;
+      const notice = [reader.notice(returned), continuation].filter(Boolean).join(' ');
+      if (notice) ctx.enrich({ notice });
       return {
         ...context,
         found: true,

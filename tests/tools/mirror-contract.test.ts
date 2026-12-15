@@ -90,6 +90,7 @@ describe('before the first package is available', () => {
       runToolContract(getDocument, { document: act }),
       runToolContract(getProvision, { document: act, provisions: ['§ 1'] }),
       runToolContract(lookupCitation, { citations: [act] }),
+      runToolContract(searchText, { celex: '32016R0679' }),
     ])) {
       expect(miss.isError).toBe(true);
       expect(miss.structuredContent).toMatchObject({
@@ -121,9 +122,12 @@ describe('with active source packages', () => {
     for (const [definition, reasons] of [
       [getDocument, [...readReasons, 'reversed_section_range', 'invalid_section_range']],
       [getProvision, readReasons],
-      [searchText, [mirror, 'incompatible_filters', 'invalid_fts_query']],
+      [
+        searchText,
+        [mirror, 'incompatible_filters', 'invalid_fts_query', 'empty_terms', 'invalid_celex'],
+      ],
       [searchDocuments, [mirror, 'incompatible_filters', 'empty_terms', 'invalid_celex']],
-      [findRegulations, [mirror, 'incompatible_filters']],
+      [findRegulations, [mirror, 'incompatible_filters', 'empty_terms']],
       [listAmendments, [mirror]],
     ] as const) {
       expect(definition.errors?.map(({ reason }) => reason)).toEqual(
@@ -173,6 +177,8 @@ describe('with active source packages', () => {
       ],
       [await runToolContract(searchDocuments, { celex: 'bad' }), 'invalid_celex'],
       [await runToolContract(searchDocuments, { query: '!!!' }), 'empty_terms'],
+      [await runToolContract(searchDocuments, { appliesTo: '!!!' }), 'empty_terms'],
+      [await runToolContract(searchText, { celex: 'bad' }), 'invalid_celex'],
       [
         await runToolContract(findRegulations, { document: act, kinds: ['law'] }),
         'incompatible_filters',
@@ -196,6 +202,31 @@ describe('with active source packages', () => {
         })
         .parse(result.structuredContent);
       expect(resultText(result).replaceAll('\\', '')).toContain(error.data.recovery.hint);
+    }
+  });
+
+  it('rejects normalized-away filters even on an unresolved authority', async () => {
+    for (const [result, field, topic] of [
+      [await runToolContract(searchDocuments, { legalArea: '...' }), 'legalArea', 'legal_areas'],
+      [
+        await runToolContract(searchText, { query: 'måker', legalArea: '§' }),
+        'legalArea',
+        'legal_areas',
+      ],
+      [await runToolContract(searchDocuments, { ministry: '...' }), 'ministry', 'ministries'],
+      [
+        await runToolContract(findRegulations, { document: 'Ukjent lov', ministry: '...' }),
+        'ministry',
+        'ministries',
+      ],
+    ] as const) {
+      expect.soft(result.structuredContent).toMatchObject({
+        error: {
+          data: { reason: 'empty_terms', recovery: { hint: expect.stringContaining(topic) } },
+        },
+      });
+      for (const fragment of [field, 'norlaw_list_reference', topic])
+        expect.soft(resultText(result).replaceAll('\\', '')).toContain(fragment);
     }
   });
 

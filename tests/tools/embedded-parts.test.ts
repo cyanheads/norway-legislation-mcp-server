@@ -37,6 +37,9 @@ const [
 ]);
 
 const aml = 'lov/2005-06-17-62';
+const chapter = `https://lovdata.no/dokument/NL/${aml}/KAPITTEL_15`;
+const convention = 'lov/2009-01-09-2';
+const subchapter = `https://lovdata.no/dokument/NL/${convention}/KAPITTEL_11-1-2`;
 const gdpr = 'lov/2018-06-15-38';
 const nested = 'lov/2003-06-01-3';
 const moved = 'lov/2024-07-11-8';
@@ -52,14 +55,14 @@ const change = (path: string) =>
 
 const anchor = 'kapittel-15-paragraf-14';
 /** Act sections: § 14-9 (two ledd) and § 14-10 in chapter 14, § 15-7 in chapter 15. */
-const amlBody = `<section data-name="kap14" id="kapittel-15"><h2>Kapittel 14. Ansettelse</h2>
+const amlBody = `<section data-name="kap14" id="kapittel-15" data-lovdata-url="${chapter}"><h2>Kapittel 14. Ansettelse</h2>
   <article class="legalArticle" data-name="§14-9" id="${anchor}" data-absoluteaddress="address-only"><h3>§ 14-9. Fast og midlertidig ansettelse</h3>
     <p class="legalP">Arbeidstaker skal ansettes fast, og oppsigelse krever saklig grunn.</p>
     <p class="legalP" id="${anchor}-nummer-2">Midlertidig ansettelse kan avtales.<span id="dup"></span><span id="deep-point"></span></p></article>
   <article class="legalArticle" data-name="§14-10"><h3 id="x*y">§ 14-10. Fortrinnsrett</h3>
     <p class="legalP">Fortrinnsrett ved oppsigelse.</p></article>
   </section>
-  <section data-name="kap15"><h2>Kapittel 15. Opphør</h2>
+  <section data-name="kap15" data-lovdata-url="NL/${aml}/KAPITTEL_17"><h2>Kapittel 15. Opphør</h2>
   <article class="legalArticle" data-name="§15-7"><h3>§ 15-7. Vern mot usaklig oppsigelse</h3>
     <p class="legalP" id="dup">Arbeidstaker kan ikke sies opp uten saklig grunn.</p></article>
     <div id="no-parent"></div>
@@ -122,6 +125,23 @@ const records: {
     title: 'Lov om arbeidsmiljø, arbeidstid og stillingsvern mv. (arbeidsmiljøloven)',
     headers: '<dd class="titleShort">Arbeidsmiljøloven – aml</dd>',
     body: amlBody,
+  },
+  {
+    filename: laws,
+    member: 'nl/nl-20090109-002.xml',
+    ref: convention,
+    base: 'NL',
+    title: 'Lov om konvensjonen',
+    headers: '',
+    body: `<section><section><section id="kapittel-11-kapittel-1-kapittel-2" data-lovdata-url="${subchapter}"><h3>Kapittel II</h3>
+      <article class="legalArticle" data-name="a5">Myndigheter.</article>
+      </section></section></section>
+      <section data-name="kap1" id="kap2" data-absoluteaddress="kap3">Exact.</section>
+      <section data-name="kap2" data-lovdata-url="NL/${convention}/kap3">Published.</section>
+      <section data-name="kap3" data-lovdata-url="NL/${convention}/kap2">Printed.</section>
+      <section data-name="kap4" data-lovdata-url="NL/${convention}/kap1">Other.</section>
+      <section id="one" data-lovdata-url="NL/${convention}/duplicate">First.</section>
+      <section id="two" data-lovdata-url="NL/${convention}/duplicate">Second.</section>`,
   },
   {
     filename: laws,
@@ -331,6 +351,191 @@ describe('characterization: behavior that holds before and after embedded parts 
     expect(embedded.groups).toEqual(plain.groups);
     expect(embedded.total).toBe(plain.total);
   });
+});
+
+describe('published group links', () => {
+  it('prefers exact IDs and absolute addresses over published URLs, then labels, retaining ties', async () => {
+    const citations = ['kap2', 'kap3', 'kap1', 'kap4', 'duplicate'].map(
+      (suffix) => `${convention}/${suffix}`,
+    );
+    expect(success(await runToolContract(lookupCitation, { citations })).results).toMatchObject([
+      { provisionCitation: { label: 'kap1' } },
+      { provisionCitation: { label: 'kap1' } },
+      { provisionCitation: { label: 'kap4' } },
+      { provisionCitation: { label: 'kap4' } },
+      { availability: 'ambiguous', partCandidates: [{ elementId: 'one' }, { elementId: 'two' }] },
+    ]);
+  });
+
+  it.each([
+    [aml, chapter, '§14-9', 'Ansettelse'],
+    [convention, subchapter, 'a5', 'Myndigheter'],
+  ])('round-trips labelled and unlabelled groups in %s', async (document, url, section, text) => {
+    const forms = [
+      url,
+      url.slice(8),
+      url.slice(url.indexOf('/dokument')),
+      url.slice(url.indexOf(document)),
+    ];
+    expect(
+      success(await runToolContract(lookupCitation, { citations: forms })).results,
+    ).toMatchObject(forms.map(() => ({ availability: 'found', provisionCitation: { url } })));
+    expect(
+      success(await runToolContract(getProvision, { document, provisions: forms })).provisions,
+    ).toMatchObject(forms.map(() => ({ outcome: 'found', part: { url } })));
+    expect(
+      success(await runToolContract(getDocument, { document: url, outline: 'groups' })),
+    ).toMatchObject({
+      view: 'text',
+      markdown: expect.stringContaining(text),
+    });
+    expect(
+      success(await runToolContract(getDocument, { document, part: forms[3], outline: 'groups' })),
+    ).toMatchObject({
+      view: 'outline',
+      outline: [{ url }],
+    });
+    expect(
+      success(await runToolContract(getProvision, { document: url, provisions: [section] }))
+        .provisions,
+    ).toMatchObject([{ outcome: 'found', part: { label: section } }]);
+  });
+
+  it('enforces verified group boundaries and rejects links outside the selected record', async () => {
+    for (const result of [
+      await runToolContract(getDocument, { document: chapter, part: '§15-7' }),
+      await runToolContract(getProvision, { document: chapter, provisions: ['§14-9', '§15-7'] }),
+    ]) {
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          data: {
+            reason: 'conflicting_citation_part',
+            recovery: { hint: expect.stringContaining('within') },
+          },
+        },
+      });
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining('within') }),
+      );
+    }
+    const provisions = [
+      chapter.replace(aml, gdpr),
+      chapter.replace('/NL/', '/LTI/'),
+      chapter.replace('lovdata.no', 'example.org'),
+      `${aml}/KAPITTEL_999`,
+      'KAPITTEL_15',
+      `${gdpr}/kap14`,
+    ];
+    expect(
+      success(await runToolContract(getProvision, { document: aml, provisions })).provisions,
+    ).toMatchObject(provisions.map(() => ({ outcome: 'not_found' })));
+  });
+
+  it('keeps exact authored part URLs, fragment precedence and relationship notices', async () => {
+    expect(
+      success(await runToolContract(getDocument, { document: aml, part: chapter })),
+    ).toMatchObject({
+      view: 'text',
+      markdown: expect.stringContaining('Ansettelse'),
+    });
+    expect(
+      success(
+        await runToolContract(lookupCitation, {
+          citations: [`${chapter}#§15-7`, `${aml}/kap14`, `${aml}/§14-9`],
+        }),
+      ).results,
+    ).toMatchObject(
+      ['§15-7', 'kap14', '§14-9'].map((label) => ({
+        availability: 'found',
+        provisionCitation: { label },
+      })),
+    );
+    for (const [, tool] of tools) {
+      expect((await call(tool, { document: chapter })).notice).toBe(notices.anchor('KAPITTEL_15'));
+    }
+  });
+});
+
+describe('explicit reads beside unresolved embedded parts', () => {
+  it('warns only for returned selections outside the enclosure, including the last endpoint', async () => {
+    const document = 'Prøvearkivloven § 2 første punktum';
+    const variants = success(
+      await runToolContract(getProvision, { document, provisions: ['§2', 'future-two'] }),
+    );
+    expect(variants.provisions).toMatchObject([
+      { outcome: 'found', future: [{ elementId: 'future-two' }] },
+      { outcome: 'pending' },
+    ]);
+    expect(variants.notice).toBeUndefined();
+    const range = success(await runToolContract(getDocument, { document, part: '§2 til §3' }));
+    expect(range.notice).toContain('unverified');
+    const missing = success(
+      await runToolContract(getProvision, { document: 'aml § 9999', provisions: ['§8888'] }),
+    );
+    expect(missing.provisions).toMatchObject([{ outcome: 'not_found' }]);
+    expect(missing.notice).toBeUndefined();
+  });
+
+  it('retains overrides and warns once per call, including ranges, mixed batches and overflow', async () => {
+    const document = 'arbeidsmiljøloven § 9999';
+    const missing = /§ 9999.*not found.*not applied/i;
+    for (const part of [
+      '§14-9',
+      '§14-9 til §14-10',
+      { from: { label: '§14-9' }, to: { label: '§14-10' } },
+    ]) {
+      const result = success(await runToolContract(getDocument, { document, part }));
+      expect(result).toMatchObject({ view: 'text', notice: expect.stringMatching(missing) });
+      expect(result.notice?.match(/§ 9999/g)).toHaveLength(1);
+    }
+    const provisions = ['§999', '§14-9', ...Array<string>(9).fill('§15-7')];
+    const batch = success(await runToolContract(getProvision, { document, provisions }));
+    expect(batch.notice).toMatch(missing);
+    expect(batch.notice?.match(/§ 9999/g)).toHaveLength(1);
+    expect(batch.notice).toContain('Submit deferred');
+    expect(batch.deferred).toEqual(['§15-7']);
+    const overflow = success(
+      await runToolContract(getDocument, { document: 'Prøvearkivloven § 9999', part: '§3' }),
+    );
+    expect(overflow.notice).toMatch(missing);
+    expect(overflow.notice).toContain('narrower');
+  });
+
+  it('reports missing subdivisions and escapes missing anchors beside outline guidance', async () => {
+    const result = success(
+      await runToolContract(getDocument, { document: 'aml § 14-9 niende ledd', part: '§14-9' }),
+    );
+    expect(result).toMatchObject({
+      view: 'text',
+      notice: expect.stringMatching(/niende ledd.*not found/i),
+    });
+    const anchorRead = success(
+      await runToolContract(getDocument, {
+        document: `${aml}#share*Modal`,
+        part: '§14-9',
+        outline: 'groups',
+      }),
+    );
+    expect(anchorRead.notice).toContain('share\\*Modal');
+    expect(anchorRead.notice).toContain('No groups');
+  });
+
+  it.each([
+    [`${nested} § 5`, 'inner', '§88', 'ambiguous'],
+    ['aml § 14-9 første punktum', '§14-9 første ledd', '§15-7', 'unverified'],
+  ])(
+    'checks all selected paths against possible matches for %s',
+    async (document, inside, outside, reason) => {
+      const read = async (provisions: string[]) =>
+        success(await runToolContract(getProvision, { document, provisions }));
+      const within = await read([inside]);
+      expect(within.provisions).toMatchObject([{ outcome: 'found' }]);
+      expect(within.notice).toBeUndefined();
+      const mixed = await read([inside, outside, outside]);
+      expect(mixed.notice).toContain(reason);
+      expect(mixed.notice?.match(/not applied/g)).toHaveLength(1);
+    },
+  );
 });
 
 describe('the shared mapping from an embedded part to a section filter', () => {

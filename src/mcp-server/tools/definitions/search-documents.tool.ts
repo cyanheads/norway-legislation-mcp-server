@@ -14,10 +14,13 @@ import {
 import { withMirrorSnapshot } from '../../../mirror/legislation-mirror.js';
 import {
   baseFilters,
+  celexFilter,
   currentStatusSql,
   dateRange,
   effectiveScope,
+  gazetteCelexHint,
   ministryFilter,
+  ministryHint,
   normalizeDateBounds,
   optionalText,
   page,
@@ -44,7 +47,9 @@ const input = z.strictObject({
     ),
   ministry: optionalText.describe('Exact ministry name, case-insensitive.'),
   appliesTo: optionalText.describe('Place tokens from the published applicability field.'),
-  celex: optionalText.describe('CELEX number of a cited European Union act.'),
+  celex: optionalText.describe(
+    'CELEX number of a European Union act linked in metadata or body text. Gazette text can mention an act without an indexed link.',
+  ),
   promulgation: dateRange.describe('Promulgation date range.'),
   inForce: dateRange.describe('Range containing a recorded commencement date.'),
   sort: z
@@ -101,11 +106,12 @@ export const searchDocuments = tool('norlaw_search_documents', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'The CELEX identifier is malformed.',
       recovery: 'Supply a CELEX identifier such as 32016R0679.',
+      thrownBy: 'service',
     },
     {
       reason: 'empty_terms',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The query or place filter has no searchable terms.',
+      when: 'The query, appliesTo, legalArea or ministry filter has no searchable terms.',
       recovery: 'Include at least one letter or digit in the filter.',
     },
     {
@@ -126,17 +132,13 @@ export const searchDocuments = tool('norlaw_search_documents', {
   ],
   handler(i, ctx) {
     const scope = effectiveScope(i);
+    const countExcluded = Boolean(i.query) && scope.status === 'current';
+    const p = baseFilters(i, countExcluded ? { ...scope, status: 'any' } : scope);
+    if (i.ministry) ministryFilter(p, i.ministry);
+    if (i.celex) celexFilter(p, i.celex);
     return withMirrorSnapshot((db, freshness) => {
       const context = resultContext(freshness, scope.families, 'complete');
-      const countExcluded = Boolean(i.query) && scope.status === 'current';
-      const p = baseFilters(i, countExcluded ? { ...scope, status: 'any' } : scope);
       if (i.amendingActs !== 'include') where(p, 'd.amending=?', i.amendingActs === 'only' ? 1 : 0);
-      if (i.ministry) ministryFilter(p, i.ministry);
-      if (i.celex) {
-        if (!/^[0-9][0-9]{4}[A-Z]{1,2}[0-9]{4}(?:[A-Z0-9()_-]+)?$/i.test(i.celex))
-          throw ctx.fail('invalid_celex', 'Use a CELEX identifier such as 32016R0679.');
-        where(p, 'd.id IN (SELECT doc_id FROM celex_links WHERE value=?)', i.celex.toUpperCase());
-      }
       for (const [value, table, column] of [
         [i.query, 'title_terms', 'term'],
         [i.appliesTo, 'place_terms', 'value'],
@@ -232,6 +234,8 @@ export const searchDocuments = tool('norlaw_search_documents', {
           `The current status filter excluded ${excluded} matching ${excluded === 1 ? 'record' : 'records'}. Set status to any to include them.`,
         );
       if (total === 0) {
+        if (i.ministry) notices.push(ministryHint);
+        if (i.celex && scope.edition === 'promulgated') notices.push(gazetteCelexHint);
         const legalAreaHint = i.legalArea
           ? 'Remove the legal-area filter, which is sparse on regulations. '
           : '';

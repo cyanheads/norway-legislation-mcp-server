@@ -109,7 +109,7 @@ export const getDocument = tool('norlaw_get_document', {
       .string()
       .optional()
       .describe(
-        'Guidance for unresolved or oversized selections, or how to find a separate commencement resolution.',
+        'Guidance for unresolved or oversized selections, unapplied embedded addresses, or how to find a separate commencement resolution.',
       ),
   },
   errors: [
@@ -163,7 +163,7 @@ export const getDocument = tool('norlaw_get_document', {
     if (part !== undefined && !(typeof part === 'object' && 'from' in part))
       validateSourceSelector(document, part);
     return withMirrorSnapshot((db, freshness) => {
-      const { context, resolution } = resolveReadTarget(db, freshness, input);
+      const { context, resolution, embedded } = resolveReadTarget(db, freshness, input);
       if (!resolution.found) {
         ctx.enrich({ notice: resolution.notice });
         return {
@@ -181,15 +181,7 @@ export const getDocument = tool('norlaw_get_document', {
             partReason: 'unparsed' as const,
             notice: unparsedPartNotice,
           }
-        : documentView(
-            db,
-            row,
-            doc,
-            documentParts(db, row),
-            part,
-            resolution.provision,
-            input.outline,
-          );
+        : documentView(db, row, doc, documentParts(db, row), part, embedded, input.outline);
       const notice = [viewNotice, commencementResolutionNotice(doc.refId, doc.commencement)]
         .filter(Boolean)
         .join(' ');

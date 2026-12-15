@@ -1,5 +1,36 @@
 /** @fileoverview Compile supported Norwegian full-text expressions to bound FTS5 MATCH values. @module search/fts-expression */
-import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { openSqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+
+/**
+ * JavaScript uses newer Unicode categories than the mirror's unicode61 tokenizer.
+ * On a one-token row, the concatenated phrase x + "operand" matches only when
+ * the operand contributes zero tokens. Keep the probe independent of mirror readiness.
+ */
+async function prepareTokenCheck() {
+  const probe = await openSqliteHandle(':memory:');
+  probe.exec(`CREATE VIRTUAL TABLE sample USING fts5(word,tokenize='unicode61 remove_diacritics 0');
+    INSERT INTO sample VALUES ('x');`);
+  return probe.prepare('SELECT 1 FROM sample WHERE sample MATCH ?');
+}
+
+// A missing SQLite driver must not prevent tool discovery or mirror diagnostics.
+let tokenCheck: ReturnType<typeof prepareTokenCheck> | undefined;
+function getTokenCheck() {
+  tokenCheck ??= prepareTokenCheck().catch((cause: unknown) => {
+    tokenCheck = undefined;
+    throw serviceUnavailable(
+      'The full-text tokenizer could not open. Inspect norlaw_list_reference with topic "freshness".',
+      { reason: 'mirror_not_ready', retryable: true },
+      { cause },
+    );
+  });
+  return tokenCheck;
+}
+
+/** Recovery guidance shared by the tool declaration and expression errors. */
+export const ftsQueryHint =
+  'Use words, a quoted phrase, prefix*, parentheses, or binary AND, OR and NOT between terms. Each operand needs an indexable term.';
 
 function invalid(at: number, token?: string): never {
   throw validationError(
@@ -8,14 +39,13 @@ function invalid(at: number, token?: string): never {
       : `Unexpected token ${JSON.stringify(token)} at position ${at + 1} of the full-text expression.`,
     {
       reason: 'invalid_fts_query',
-      recovery: {
-        hint: 'Use words, a quoted phrase, prefix*, parentheses, or binary AND, OR and NOT between terms.',
-      },
+      recovery: { hint: ftsQueryHint },
     },
   );
 }
 /** Quotes every operand and permits only the documented operators. */
-export function ftsExpression(query: string): string {
+export async function ftsExpression(query: string): Promise<string> {
+  let tokenless: Awaited<typeof tokenCheck>;
   const token = /[\p{L}\p{N}_-]+|([\s§.,/?]+|:(?=\s))|"(?:[^"]|"")*"|«[^«»]*»|[()*]/uy;
   const parts: string[] = [];
   let depth = 0;
@@ -59,9 +89,14 @@ export function ftsExpression(query: string): string {
       expectTerm = true;
       continue;
     }
-    if (t === '""' || t === '«»') invalid(start, t);
     const operand = t[0] === '«' ? t.slice(1, -1).replaceAll('"', '""') : t;
-    parts.push(t[0] === '"' ? t : `"${operand}"`);
+    const phrase = t[0] === '"' ? t : `"${operand}"`;
+    if (t.includes('\0')) invalid(start, t);
+    if (!/[a-zA-Z0-9]/.test(t)) {
+      tokenless ??= await getTokenCheck();
+      if (tokenless.get(`x + ${phrase}`)) invalid(start, t);
+    }
+    parts.push(phrase);
     expectTerm = false;
     suffixAllowed = true;
   }

@@ -187,7 +187,12 @@ export const lookupCitation = tool('norlaw_lookup_citation', {
         };
         if (unparsedPart) return { ...outcome, availability: 'unparsed' };
         if (!provision) return outcome;
-        const selected = selectPart(documentParts(db, document), document, provision);
+        const selected = selectPart(
+          documentParts(db, document),
+          document,
+          provision,
+          item.parsed.urlAnchor,
+        );
         if (selected.kind === 'found') {
           return {
             ...outcome,

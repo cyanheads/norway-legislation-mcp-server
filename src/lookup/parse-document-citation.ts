@@ -21,9 +21,14 @@ export type Citation = (
   | { type: 'dok'; key: string; refId: string; base: DocumentBase; edition: DocumentEdition }
   | { type: 'ref'; key: string }
   | { type: 'journal'; key: string; edition: 'promulgated' }
-  | { type: 'alias'; key: string }
+  | { type: 'alias'; key: string; wholeKey?: string }
   | { type: 'invalid' }
-) & { provision?: PartLocator | undefined; unparsedPart?: string | undefined };
+) & {
+  provision?: PartLocator | undefined;
+  unparsedPart?: string | undefined;
+  /** Decoded Lovdata address before label normalization. A leading # denotes a fragment. */
+  urlAnchor?: string;
+};
 
 function identity(value: string): Citation | undefined {
   const prefix = bases.exec(value)?.[1]?.toUpperCase();
@@ -105,6 +110,7 @@ export function parseDocumentCitation(source: string): Citation {
       const anchor =
         url.hash.length > 1 ? decodeURIComponent(url.hash.slice(1)) : (eli?.[6] ?? short?.[2]);
       if (anchor) {
+        citation.urlAnchor = url.hash.length > 1 ? `#${anchor}` : anchor;
         citation.provision = parsePartLocator(anchor) ?? { label: anchor, elementId: anchor };
       }
       return citation;
@@ -153,5 +159,8 @@ export function parseDocumentCitation(source: string): Citation {
     return key ? { type: 'ref', key, ...locator } : { type: 'invalid' };
   }
   const key = normalizeAlias(text);
-  return key ? { type: 'alias', key, ...locator } : { type: 'invalid' };
+  if (!key) return { type: 'invalid' };
+  // Published titles can contain the same part markers as citations.
+  const wholeKey = part && normalizeAlias(value);
+  return { type: 'alias', key, ...locator, ...(wholeKey && wholeKey !== key && { wholeKey }) };
 }

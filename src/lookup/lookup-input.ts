@@ -24,7 +24,10 @@ export const documentInput = {
       z.literal(''),
       z
         .string()
-        .refine((value) => languageTag(value) !== undefined)
+        .refine(
+          (value) => languageTag(value) !== undefined,
+          'Use a BCP 47 language tag such as nb, nn or nb-NO.',
+        )
         .describe('Published language as a BCP 47 tag.'),
     ])
     .optional()
@@ -81,7 +84,15 @@ export function resolveReadTarget(
       requiredEdition: resolution.requiredEdition,
     });
   }
-  return { context, resolution };
+  const embedded =
+    resolution.found && resolution.provision
+      ? {
+          locator: resolution.provision,
+          urlAnchor: citation.urlAnchor,
+          text: citation.urlAnchor ?? input.document,
+        }
+      : undefined;
+  return { context, resolution, embedded };
 }
 
 /** Source paths are only valid with an opaque ID for the exact source record. */
